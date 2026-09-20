@@ -118,7 +118,7 @@ class KSearchBar extends StatelessWidget {
           controller: controller,
           decoration: InputDecoration(
             hintText: hint,
-            prefixIcon: const Icon(Icons.search, color: KemekemColors.textMuted),
+            prefixIcon: Icon(Icons.search, color: KemekemColors.textMuted),
             filled: true,
             fillColor: KemekemColors.surfaceElevated,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(KemekemRadii.pill), borderSide: BorderSide.none),
@@ -183,7 +183,7 @@ class KSectionHeader extends StatelessWidget {
               HapticFeedback.lightImpact();
               onAction?.call();
             },
-            child: Text(action!, style: const TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w600)),
+            child: Text(action!, style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w600)),
           ),
       ],
     );

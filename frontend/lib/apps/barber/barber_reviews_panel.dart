@@ -75,7 +75,7 @@ class _BarberReviewsPanelState extends State<BarberReviewsPanel> {
               if (_expanded) ...[
                 const SizedBox(height: 12),
                 if (_loading)
-                  const LinearProgressIndicator(color: KemekemColors.gold)
+                  LinearProgressIndicator(color: KemekemColors.gold)
                 else if (_reviews.isEmpty)
                   const SizedBox(
                     height: 100,

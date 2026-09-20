@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/models/models.dart';
+import '../../core/theme/kemekem_theme.dart';
+import '../../core/utils/money.dart';
+import '../../core/widgets/motion.dart';
 
 class TodaySchedulePanel extends StatelessWidget {
   final List<AppointmentSummary> appointments;
@@ -24,7 +27,7 @@ class TodaySchedulePanel extends StatelessWidget {
     final remaining = appointments.where((a) => a.status != 'COMPLETED').length;
 
     return Card(
-      color: const Color(0xFF1A1A1D),
+      color: KemekemColors.surfaceElevated,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: InkWell(
         onTap: onToggle,
@@ -34,38 +37,49 @@ class TodaySchedulePanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        "TODAY'S SCHEDULE",
-                        style: TextStyle(
-                          color: Colors.amber.shade400,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: 1,
-                        ),
+              Semantics(
+                button: true,
+                label: expanded ? "Collapse today's schedule" : "Expand today's schedule",
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "TODAY'S SCHEDULE",
+                            style: TextStyle(
+                              color: KemekemColors.goldBright,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$remaining appointment${remaining == 1 ? '' : 's'} left',
+                            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '$remaining appointment${remaining == 1 ? '' : 's'} left',
-                        style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
-                  Icon(expanded ? Icons.expand_less : Icons.expand_more, color: Colors.amber),
-                ],
+                    ),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more, color: KemekemColors.goldBright),
+                  ],
+                ),
               ),
               if (expanded) ...[
                 const SizedBox(height: 12),
                 const Divider(height: 1, color: Colors.white12),
-                ...appointments.map((a) => _ScheduleRow(
-                      appointment: a,
-                      isCurrent: a.id == currentAppointmentId,
-                      onTap: onSelect != null ? () => onSelect!(a) : null,
+                ...appointments.asMap().entries.map((entry) => KFadeSlideIn(
+                      index: entry.key,
+                      child: _ScheduleRow(
+                        appointment: entry.value,
+                        isCurrent: entry.value.id == currentAppointmentId,
+                        onTap: onSelect != null ? () => onSelect!(entry.value) : null,
+                      ),
                     )),
               ],
             ],
@@ -87,17 +101,20 @@ class _ScheduleRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final done = appointment.status == 'COMPLETED';
     final badgeColor = done
-        ? Colors.greenAccent.withValues(alpha: 0.15)
+        ? KemekemColors.success.withValues(alpha: 0.15)
         : isCurrent
-            ? Colors.amber
-            : Colors.amber.withValues(alpha: 0.12);
+            ? KemekemColors.goldBright
+            : KemekemColors.goldBright.withValues(alpha: 0.12);
     final badgeTextColor = done
-        ? Colors.greenAccent
+        ? KemekemColors.success
         : isCurrent
             ? Colors.black
-            : Colors.amber;
+            : KemekemColors.goldBright;
 
-    return InkWell(
+    return Semantics(
+      button: onTap != null,
+      label: '${appointment.customerName}, ${appointment.serviceName} at ${appointment.displayTime}',
+      child: InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Padding(
@@ -108,7 +125,7 @@ class _ScheduleRow extends StatelessWidget {
             width: 48,
             child: Text(
               appointment.displayTime,
-              style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600, fontSize: 13),
+              style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w600, fontSize: 13),
             ),
           ),
           Expanded(
@@ -122,10 +139,14 @@ class _ScheduleRow extends StatelessWidget {
                     fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
                     fontSize: 14,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '${appointment.serviceName} · ${appointment.servicePriceEtb.toStringAsFixed(0)} ETB',
+                  '${appointment.serviceName} · ${formatEtb(appointment.servicePriceEtb)}',
                   style: const TextStyle(color: Colors.white38, fontSize: 12),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -143,6 +164,7 @@ class _ScheduleRow extends StatelessWidget {
           ),
         ],
       ),
+    ),
     ),
     );
   }

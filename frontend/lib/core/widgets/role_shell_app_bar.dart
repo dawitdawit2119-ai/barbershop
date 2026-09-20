@@ -33,20 +33,20 @@ class RoleShellAppBar extends StatelessWidget implements PreferredSizeWidget {
                 ),
               ),
             IconButton(
-              icon: const Icon(Icons.settings_outlined, color: KemekemColors.textMuted, size: 22),
+              icon: Icon(Icons.settings_outlined, color: KemekemColors.textMuted, size: 22),
               tooltip: 'Account settings',
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AccountSettingsScreen())),
             ),
             IconButton(
               icon: Text(
                 localeState.isAmharic ? 'EN' : 'አማ',
-                style: const TextStyle(fontWeight: FontWeight.bold, color: KemekemColors.goldBright),
+                style: TextStyle(fontWeight: FontWeight.bold, color: KemekemColors.goldBright),
               ),
               tooltip: l10n.languageToggle,
               onPressed: () => context.read<AppLocaleState>().toggleLocale(),
             ),
             IconButton(
-              icon: const Icon(Icons.logout_rounded, color: KemekemColors.textMuted, size: 22),
+              icon: Icon(Icons.logout_rounded, color: KemekemColors.textMuted, size: 22),
               tooltip: l10n.signOut,
               onPressed: () => context.read<AuthState>().logout(),
             ),

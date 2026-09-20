@@ -14,8 +14,29 @@ class ApiService {
   static String? _token;
   static String? _refreshToken;
 
+  /// Hard ceiling for any single request so screens never spin forever on a black-holed link.
+  static const Duration requestTimeout = Duration(seconds: 15);
+
+  /// Invoked once when an authenticated request is still 401 after a refresh attempt.
+  /// `AuthState` wires this to sign the user out and show "session expired".
+  static void Function()? onUnauthorized;
+
   static void setToken(String? token) => _token = token;
   static void setRefreshToken(String? token) => _refreshToken = token;
+
+  /// ISO-8601 with the device's UTC offset (e.g. `2026-09-20T00:00:00+03:00`) so the backend's
+  /// `ZonedDateTime` keeps the intended calendar day instead of shifting to the previous UTC day.
+  static String localIsoWithOffset(DateTime local) {
+    final offset = local.timeZoneOffset;
+    final sign = offset.isNegative ? '-' : '+';
+    final hh = offset.inHours.abs().toString().padLeft(2, '0');
+    final mm = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
+    final base = local.toIso8601String().split('.').first; // strip millis
+    return '$base$sign$hh:$mm';
+  }
+
+  static String _dayParam(DateTime date) =>
+      Uri.encodeComponent(localIsoWithOffset(DateTime(date.year, date.month, date.day)));
 
   static Map<String, String> get _headers => {
         'Content-Type': 'application/json',
@@ -37,17 +58,27 @@ class ApiService {
   }) async {
     try {
       var headers = auth ? _headers : const {'Content-Type': 'application/json'};
-      var response = await send(headers);
+      var response = await send(headers).timeout(requestTimeout);
 
       if (response.statusCode == 401 && auth && retryOn401 && _refreshToken != null) {
         final refreshed = await _tryRefreshToken();
         if (refreshed) {
           headers = _headers;
-          response = await send(headers);
+          response = await send(headers).timeout(requestTimeout);
+        }
+      }
+      if (response.statusCode == 401 && auth && _token != null) {
+        // Token is dead and could not be refreshed: let AuthState sign the user out once.
+        final handler = onUnauthorized;
+        if (handler != null) {
+          _token = null;
+          _refreshToken = null;
+          handler();
         }
       }
       return response;
     } catch (e) {
+      // Transport failure (offline, DNS, timeout). Callers see `null` and may queue for replay.
       developer.log('API request error: $e');
       return null;
     }
@@ -60,7 +91,7 @@ class ApiService {
         Uri.parse('$baseUrl/auth/refresh'),
         headers: const {'Content-Type': 'application/json'},
         body: jsonEncode({'refreshToken': _refreshToken}),
-      );
+      ).timeout(requestTimeout);
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         final session = AuthSession.fromJson(body);
@@ -103,25 +134,36 @@ class ApiService {
       } catch (_) {}
 
       if (response.statusCode == 401) {
-        return ApiResult.failure(serverMessage ?? 'Invalid email or password');
+        return ApiResult.failure(serverMessage ?? 'Incorrect email or password.', statusCode: 401);
       }
-      if (response.statusCode == 404) {
-        return ApiResult.failure(
-          'API not found at $baseUrl — use your PC IP with port 8090 (Docker), not 8080.',
-        );
+      if (response.statusCode == 403) {
+        return ApiResult.failure(serverMessage ?? 'This account is disabled. Contact your shop admin.',
+            statusCode: 403);
       }
       if (response.statusCode == 429) {
-        return const ApiResult.failure('Too many login attempts. Wait a minute and try again.');
+        return const ApiResult.failure('Too many attempts. Please wait a minute and try again.',
+            statusCode: 429);
       }
+      developer.log('Login failed: HTTP ${response.statusCode} at $url');
       return ApiResult.failure(
-        serverMessage ?? 'Server error (${response.statusCode}) at $baseUrl',
+        serverMessage ?? "We couldn't sign you in right now. Please try again in a moment.",
+        statusCode: response.statusCode,
       );
     } catch (e) {
-      return ApiResult.failure(
-        'Cannot reach $baseUrl. On a phone use your PC LAN IP and port 8090 '
-        '(same Wi‑Fi). Error: $e',
+      // Keep the technical detail in the log; the user only needs to know they're offline.
+      developer.log('Login transport error at $url: $e');
+      return const ApiResult.failure(
+        "Can't connect to the server. Check your internet connection and try again.",
       );
     }
+  }
+
+  /// Re-sends the email verification link for the signed-in user.
+  static Future<ApiResult<void>> resendVerificationEmail() async {
+    final res = await _request(
+      (headers) => http.post(Uri.parse('$baseUrl/auth/resend-verification'), headers: headers),
+    );
+    return parseVoidResult(res);
   }
 
   static Future<AuthSession?> refresh(String refreshToken) async {
@@ -201,11 +243,18 @@ class ApiService {
     return null;
   }
 
-  static Future<AuthSession?> getMe() async {
-    final res = await _request((headers) => http.get(Uri.parse('$baseUrl/auth/me'), headers: headers));
+  static Future<AuthSession?> getMe() async => (await getMeResult()).data;
+
+  /// Like [getMe] but distinguishes "offline" (network error) from "token rejected" (401/403)
+  /// so session restore can keep a cached session while the phone has no signal.
+  static Future<ApiResult<AuthSession>> getMeResult() async {
+    final res = await _request(
+      (headers) => http.get(Uri.parse('$baseUrl/auth/me'), headers: headers),
+      retryOn401: true,
+    );
     if (res != null && res.statusCode == 200) {
       final body = jsonDecode(res.body) as Map<String, dynamic>;
-      return AuthSession(
+      return ApiResult.success(AuthSession(
         token: _token ?? '',
         refreshToken: _refreshToken,
         userId: body['userId']?.toString() ?? '',
@@ -216,9 +265,10 @@ class ApiService {
         customerId: body['customerId']?.toString(),
         barberId: body['barberId']?.toString(),
         permissions: (body['permissions'] as List<dynamic>?)?.map((p) => p.toString()).toList() ?? const [],
-      );
+      ));
     }
-    return null;
+    if (res == null) return const ApiResult.failure('offline');
+    return ApiResult.failure(errorFromResponse(res), statusCode: res.statusCode);
   }
 
   static Future<List<DiscoveryBranch>> getDiscoveryBranches({
@@ -556,7 +606,7 @@ class ApiService {
   }
 
   static Future<List<DateTime>> getAvailableSlots(String barberId, String serviceId, DateTime date) async {
-    final dateParam = Uri.encodeComponent(DateTime(date.year, date.month, date.day).toUtc().toIso8601String());
+    final dateParam = _dayParam(date);
     final res = await _request(
       (headers) => http.get(
         Uri.parse('$baseUrl/booking/slots?barberId=$barberId&serviceId=$serviceId&date=$dateParam'),
@@ -571,7 +621,7 @@ class ApiService {
   }
 
   static Future<FastestSlotOption?> getFastestSlot(String branchId, String serviceId, DateTime date) async {
-    final dateParam = Uri.encodeComponent(DateTime(date.year, date.month, date.day).toUtc().toIso8601String());
+    final dateParam = _dayParam(date);
     final res = await _request(
       (headers) => http.get(
         Uri.parse('$baseUrl/booking/fastest?branchId=$branchId&serviceId=$serviceId&date=$dateParam'),
@@ -747,7 +797,38 @@ class ApiService {
     return [];
   }
 
+  /// Legacy nullable wrapper. Prefer [completeAppointmentResult], which tells callers whether a
+  /// `null` meant "offline" (safe to queue) or "server rejected" (must not be queued).
   static Future<CompleteServiceResult?> completeAppointment({
+    required String appointmentId,
+    required String paymentMethod,
+    double discount = 0,
+    double tip = 0,
+    String? guardSides,
+    String? neckline,
+    String? beardNotes,
+    String? customNotes,
+    int loyaltyPointsToRedeem = 0,
+    String? photoUrl,
+    List<Map<String, dynamic>>? tenders,
+  }) async {
+    final result = await completeAppointmentResult(
+      appointmentId: appointmentId,
+      paymentMethod: paymentMethod,
+      discount: discount,
+      tip: tip,
+      guardSides: guardSides,
+      neckline: neckline,
+      beardNotes: beardNotes,
+      customNotes: customNotes,
+      loyaltyPointsToRedeem: loyaltyPointsToRedeem,
+      photoUrl: photoUrl,
+      tenders: tenders,
+    );
+    return result.data;
+  }
+
+  static Future<ApiResult<CompleteServiceResult>> completeAppointmentResult({
     required String appointmentId,
     required String paymentMethod,
     double discount = 0,
@@ -771,22 +852,24 @@ class ApiService {
           'paymentMethod': paymentMethod,
           'discount': discount,
           'tip': tip,
-          if (guardSides != null) 'guardSides': guardSides,
-          if (neckline != null) 'neckline': neckline,
-          if (beardNotes != null) 'beardNotes': beardNotes,
+          if (guardSides != null && guardSides.isNotEmpty) 'guardSides': guardSides,
+          if (neckline != null && neckline.isNotEmpty) 'neckline': neckline,
+          if (beardNotes != null && beardNotes.isNotEmpty) 'beardNotes': beardNotes,
           if (notes != null && notes.isNotEmpty) 'customNotes': notes,
           if (loyaltyPointsToRedeem > 0) 'loyaltyPointsToRedeem': loyaltyPointsToRedeem,
           if (tenders != null && tenders.isNotEmpty) 'tenders': tenders,
         }),
       ),
     );
-    if (res != null && res.statusCode == 200) {
-      return CompleteServiceResult.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
-    }
-    return null;
+    return parseJsonResult(res, CompleteServiceResult.fromJson);
   }
 
-  static Future<AppointmentSummary?> updateAppointmentStatus(String appointmentId, String status) async {
+  /// Legacy nullable wrapper. Prefer [updateAppointmentStatusResult].
+  static Future<AppointmentSummary?> updateAppointmentStatus(String appointmentId, String status) async =>
+      (await updateAppointmentStatusResult(appointmentId, status)).data;
+
+  static Future<ApiResult<AppointmentSummary>> updateAppointmentStatusResult(
+      String appointmentId, String status) async {
     final res = await _request(
       (headers) => http.patch(
         Uri.parse('$baseUrl/appointments/$appointmentId/status'),
@@ -794,10 +877,7 @@ class ApiService {
         body: jsonEncode({'status': status}),
       ),
     );
-    if (res != null && res.statusCode == 200) {
-      return AppointmentSummary.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
-    }
-    return null;
+    return parseJsonResult(res, AppointmentSummary.fromJson);
   }
 
   static Future<List<HaircutHistoryItem>> getHaircutHistory(String customerId) async {
@@ -834,6 +914,18 @@ class ApiService {
       ),
     );
     return parseJsonResult(res, ManualPaymentSubmission.fromJson);
+  }
+
+  /// The signed-in customer's own Telebirr / CBE Birr submissions with their verification status.
+  static Future<ApiResult<List<ManualPaymentSubmission>>> getMyPayments() async {
+    final res = await _request((headers) => http.get(Uri.parse('$baseUrl/payment/manual/mine'), headers: headers));
+    if (res != null && res.statusCode == 200) {
+      final list = jsonDecode(res.body) as List<dynamic>;
+      return ApiResult.success(
+        list.map((p) => ManualPaymentSubmission.fromJson(p as Map<String, dynamic>)).toList(),
+      );
+    }
+    return ApiResult.failure(errorFromResponse(res), statusCode: res?.statusCode);
   }
 
   static Future<List<ManualPaymentSubmission>> getPendingPayments() async {
@@ -1677,6 +1769,8 @@ class ApiService {
     return parseVoidResult(res);
   }
 
+  /// POS checkout. Pass a stable [operationId] (UUID generated once per checkout attempt) so a
+  /// retried request after a slow network or double tap never creates a second order.
   static Future<ApiResult<void>> posCheckout({
     required String branchId,
     required String customerId,
@@ -1686,12 +1780,14 @@ class ApiService {
     double discount = 0,
     List<Map<String, dynamic>>? items,
     List<Map<String, dynamic>>? tenders,
+    String? operationId,
   }) async {
     final res = await _request(
       (headers) => http.post(
         Uri.parse('$baseUrl/pos/checkout'),
         headers: headers,
         body: jsonEncode({
+          if (operationId != null) 'operationId': operationId,
           'branchId': branchId,
           'customerId': customerId,
           'barberId': barberId,

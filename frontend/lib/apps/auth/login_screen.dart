@@ -314,7 +314,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
                                             Text(acc.$2, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
-                                            Text(acc.$1.split('@').first, style: const TextStyle(color: KemekemColors.textMuted, fontSize: 11)),
+                                            Text(acc.$1.split('@').first, style: TextStyle(color: KemekemColors.textMuted, fontSize: 11)),
                                           ],
                                         ),
                                       ],

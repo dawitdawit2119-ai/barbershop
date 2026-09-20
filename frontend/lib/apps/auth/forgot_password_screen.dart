@@ -57,7 +57,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 _sent
                     ? 'If an account exists for that email, we sent reset instructions.'
                     : 'Enter your email and we will send a reset link.',
-                style: const TextStyle(color: KemekemColors.textSecondary),
+                style: TextStyle(color: KemekemColors.textSecondary),
               ),
               const SizedBox(height: 24),
               if (!_sent) ...[

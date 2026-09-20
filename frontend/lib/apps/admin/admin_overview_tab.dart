@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../core/models/models.dart';
 import '../../core/services/api_service.dart';
+import '../../core/theme/kemekem_theme.dart';
+import '../../core/utils/money.dart';
+import '../../core/utils/user_messages.dart';
+import '../../core/widgets/empty_state.dart';
+import '../../core/widgets/motion.dart';
+import '../../core/widgets/skeletons.dart';
+import 'widgets/admin_states.dart';
 
 class AdminOverviewTab extends StatefulWidget {
   const AdminOverviewTab({super.key});
@@ -25,38 +32,29 @@ class _AdminOverviewTabState extends State<AdminOverviewTab> {
       _loading = true;
       _error = null;
     });
-    final overview = await ApiService.getOrganizationOverview();
-    if (!mounted) return;
-    setState(() {
-      _overview = overview;
-      _loading = false;
-      if (overview == null) {
-        _error = 'Cannot reach backend. Run: make up && make boot-backend';
-      }
-    });
+    try {
+      final overview = await ApiService.getOrganizationOverview();
+      if (!mounted) return;
+      setState(() {
+        _overview = overview;
+        if (overview == null) _error = UserMessages.cannotConnect;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = UserMessages.friendly(e.toString()));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: Colors.amber));
+      return const KSkeletonScreen(rows: 4);
     }
-    if (_error != null && _overview == null) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(_error!, style: const TextStyle(color: Colors.grey)),
-            const SizedBox(height: 16),
-            ElevatedButton(onPressed: _load, child: const Text('Retry')),
-          ],
-        ),
-      );
-    }
-
     final overview = _overview;
     if (overview == null) {
-      return const Center(child: Text('No branch data available', style: TextStyle(color: Colors.grey)));
+      return AdminErrorState(message: _error ?? UserMessages.genericFailure, onRetry: _load);
     }
 
     return RefreshIndicator(
@@ -67,35 +65,51 @@ class _AdminOverviewTabState extends State<AdminOverviewTab> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Card(
-              color: Colors.indigo.shade900,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'TODAY TOTAL REVENUE',
-                      style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${overview.totalRevenueEtb.toStringAsFixed(0)} ETB',
-                      style: const TextStyle(color: Colors.amber, fontSize: 32, fontWeight: FontWeight.bold),
-                    ),
-                    Text(
-                      '${overview.totalBookings} appointments across ${overview.branches.length} branches',
-                      style: const TextStyle(color: Colors.white60, fontSize: 13),
-                    ),
-                  ],
+            KFadeSlideIn(
+              index: 0,
+              child: Card(
+                color: Colors.indigo.shade900,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'TODAY TOTAL REVENUE',
+                        style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      KAnimatedNumber(
+                        value: overview.totalRevenueEtb,
+                        format: (v) => formatEtb(v),
+                        style: TextStyle(color: KemekemColors.goldBright, fontSize: 32, fontWeight: FontWeight.bold),
+                      ),
+                      Text(
+                        '${overview.totalBookings} appointments across ${overview.branches.length} branches',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white60, fontSize: 13),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 20),
-            const Text('Branch Performance Breakdown', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text('Branch Performance Breakdown', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 12),
-            ...overview.branches.map(_buildBranchRow),
+            if (overview.branches.isEmpty)
+              const SizedBox(
+                height: 180,
+                child: KEmptyState(
+                  icon: Icons.store_outlined,
+                  title: 'No branch data yet',
+                  description: 'Branch performance appears here once bookings start coming in.',
+                ),
+              )
+            else
+              ...overview.branches.asMap().entries.map((e) => KFadeSlideIn(index: e.key + 1, child: _buildBranchRow(e.value))),
           ],
         ),
       ),
@@ -108,18 +122,18 @@ class _AdminOverviewTabState extends State<AdminOverviewTab> {
         : 0;
 
     return Card(
-      color: Colors.grey.shade900,
+      color: KemekemColors.surfaceElevated,
       margin: const EdgeInsets.only(bottom: 12),
       child: ListTile(
         leading: CircleAvatar(
           backgroundColor: Colors.green.withValues(alpha: 0.2),
           child: const Icon(Icons.store, color: Colors.green),
         ),
-        title: Text(branch.name, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text('${branch.appointmentsToday} appts • Queue: ${branch.queueSize} • ~$occupancy% busy'),
+        title: Text(branch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text('${branch.appointmentsToday} appts • Queue: ${branch.queueSize} • ~$occupancy% busy', maxLines: 2, overflow: TextOverflow.ellipsis),
         trailing: Text(
-          '${branch.todayRevenueEtb.toStringAsFixed(0)} ETB',
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.amber),
+          formatEtb(branch.todayRevenueEtb),
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: KemekemColors.goldBright),
         ),
       ),
     );

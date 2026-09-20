@@ -149,7 +149,7 @@ class _CustomerHistoryPanelState extends State<CustomerHistoryPanel> {
         ),
         const SizedBox(height: 8),
         if (_loading)
-          const LinearProgressIndicator(color: KemekemColors.gold)
+          LinearProgressIndicator(color: KemekemColors.gold)
         else ...[
           if (_passport != null) ...[
             Wrap(
@@ -182,7 +182,7 @@ class _CustomerHistoryPanelState extends State<CustomerHistoryPanel> {
                   Text(
                     '${_lastCut!.guardSides} · ${_lastCut!.neckline}'
                     '${_lastCut!.beardNotes.isNotEmpty ? ' · ${_lastCut!.beardNotes}' : ''}',
-                    style: const TextStyle(color: KemekemColors.textMuted, fontSize: 12),
+                    style: TextStyle(color: KemekemColors.textMuted, fontSize: 12),
                   ),
                   if (_lastCut!.photoUrls.isNotEmpty) ...[
                     const SizedBox(height: 8),
@@ -237,7 +237,7 @@ class _CustomerHistoryPanelState extends State<CustomerHistoryPanel> {
                               errorBuilder: (_, __, ___) => const Icon(Icons.image_outlined),
                             ),
                           )
-                        : const Icon(Icons.content_cut, color: KemekemColors.goldBright, size: 20),
+                        : Icon(Icons.content_cut, color: KemekemColors.goldBright, size: 20),
                     title: Text(h.serviceName),
                     subtitle: Text('${h.guardSides} · ${h.neckline}'),
                     trailing: Text(h.createdAt.split('T').first, style: const TextStyle(fontSize: 11)),
@@ -255,7 +255,7 @@ class _CustomerHistoryPanelState extends State<CustomerHistoryPanel> {
         color: KemekemColors.goldBright.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(999),
       ),
-      child: Text('$label: $value', style: const TextStyle(fontSize: 11, color: KemekemColors.goldBright)),
+      child: Text('$label: $value', style: TextStyle(fontSize: 11, color: KemekemColors.goldBright)),
     );
   }
 }

@@ -6,8 +6,11 @@ import '../../core/services/api_service.dart';
 import '../../core/services/app_branch_state.dart';
 import '../../core/services/location_service.dart';
 import '../../core/theme/kemekem_theme.dart';
+import '../../core/widgets/empty_state.dart';
 import '../../core/widgets/k_premium.dart';
 import '../../core/widgets/k_widgets.dart';
+import '../../core/widgets/motion.dart';
+import '../../core/widgets/skeletons.dart';
 import 'booking_flow_screen.dart';
 
 class DiscoverySearchScreen extends StatefulWidget {
@@ -38,7 +41,8 @@ class _DiscoverySearchScreenState extends State<DiscoverySearchScreen> {
   Future<void> _loadNearby() async {
     setState(() => _loading = true);
     final user = await LocationService.currentOrDefault();
-    final results = await ApiService.getDiscoveryBranches(lat: user.latitude, lng: user.longitude, maxDistanceKm: 25);
+    final results = await ApiService.getDiscoveryBranches(
+        lat: user.latitude, lng: user.longitude, maxDistanceKm: 25);
     if (!mounted) return;
     setState(() {
       _results = results;
@@ -85,7 +89,8 @@ class _DiscoverySearchScreenState extends State<DiscoverySearchScreen> {
 
   void _selectBranch(DiscoveryBranch branch) {
     context.read<AppBranchState>().selectBranch(branch.id);
-    Navigator.push(context, MaterialPageRoute(builder: (_) => const BookingFlowScreen()));
+    Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const BookingFlowScreen()));
   }
 
   @override
@@ -93,40 +98,62 @@ class _DiscoverySearchScreenState extends State<DiscoverySearchScreen> {
     final selectedId = context.watch<AppBranchState>().selectedBranchId;
 
     final body = Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-            child: KSearchBar(
-              hint: 'Search by name, area, city…',
-              controller: _queryCtrl,
-            ),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: KSearchBar(
+            hint: 'Search by name, area, city…',
+            controller: _queryCtrl,
           ),
-          if (_loading) const LinearProgressIndicator(color: KemekemColors.goldBright, minHeight: 2),
-          Expanded(
-            child: _results.isEmpty && !_loading && _queryCtrl.text.trim().isEmpty
-                ? const Center(child: Text('Type to search or browse nearby below', style: TextStyle(color: KemekemColors.textMuted)))
-                : _results.isEmpty && !_loading
-                    ? Center(child: Text(_error ?? 'No results', style: const TextStyle(color: KemekemColors.textMuted)))
-                    : ListView.separated(
-                        padding: const EdgeInsets.all(20),
-                        itemCount: _results.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 12),
-                        itemBuilder: (_, index) {
-                          final branch = _results[index];
-                          return PremiumShopCard(
-                            index: index,
-                            name: branch.name,
-                            area: branch.area,
-                            barberCount: branch.barberCount,
-                            distance: branch.distanceKm > 0 ? '${branch.distanceKm.toStringAsFixed(1)} km' : branch.locationCity,
-                            selected: branch.id == selectedId,
-                            onTap: () => context.read<AppBranchState>().selectBranch(branch.id),
-                            onBook: () => _selectBranch(branch),
-                          );
-                        },
-                      ),
-          ),
-        ],
+        ),
+        if (_loading)
+          LinearProgressIndicator(
+              color: KemekemColors.goldBright, minHeight: 2),
+        Expanded(
+          child: _loading && _results.isEmpty
+              ? const KSkeletonList(count: 4, trailing: true)
+              : _results.isEmpty && !_loading && _queryCtrl.text.trim().isEmpty
+                  ? KEmptyState(
+                      icon: Icons.search_rounded,
+                      title: 'Search for a shop',
+                      description:
+                          'Type to search or browse nearby shops below.',
+                    )
+                  : _results.isEmpty && !_loading
+                      ? KEmptyState(
+                          icon: Icons.storefront_outlined,
+                          title: 'No results',
+                          description:
+                              _error ?? 'Try a different name, area, or city.',
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(20),
+                          itemCount: _results.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (_, index) {
+                            final branch = _results[index];
+                            return KFadeSlideIn(
+                              index: index,
+                              child: PremiumShopCard(
+                                index: index,
+                                name: branch.name,
+                                area: branch.area,
+                                barberCount: branch.barberCount,
+                                distance: branch.distanceKm > 0
+                                    ? '${branch.distanceKm.toStringAsFixed(1)} km'
+                                    : branch.locationCity,
+                                selected: branch.id == selectedId,
+                                onTap: () => context
+                                    .read<AppBranchState>()
+                                    .selectBranch(branch.id),
+                                onBook: () => _selectBranch(branch),
+                              ),
+                            );
+                          },
+                        ),
+        ),
+      ],
     );
 
     if (widget.embedded) return body;

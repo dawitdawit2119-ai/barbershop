@@ -8,6 +8,7 @@ import com.barbershop.repository.CustomerRepository;
 import com.barbershop.repository.OrganizationRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -17,7 +18,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Map;
 import java.util.Optional;
 
+/**
+ * Seeds the demo login accounts documented in the README.
+ * <p>
+ * Only active when {@code demo.seed-enabled=true} (default for local/dev, forced off by
+ * {@code application-prod.yml}) so production never receives well-known credentials.
+ */
 @Component
+@ConditionalOnProperty(prefix = "demo", name = "seed-enabled", havingValue = "true")
 @RequiredArgsConstructor
 @Slf4j
 public class DemoAuthSeeder {
@@ -89,7 +97,7 @@ public class DemoAuthSeeder {
             userRepository.save(user);
         }
 
-        log.info("Demo auth accounts ready. Password for all demo users: {}", DEMO_PASSWORD);
+        log.info("Demo auth accounts ready ({} accounts). See README for the demo password.", DEMO_ACCOUNTS.size());
     }
 
     private record DemoAccount(String role, String id, boolean withOrg, boolean withBranch) {}

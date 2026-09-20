@@ -106,7 +106,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           children: [
             Text('Who are you?', style: kemekemDisplay(context, size: 28)),
             const SizedBox(height: 6),
-            const Text('Pick a role — each has a tailored experience.', style: TextStyle(color: KemekemColors.textSecondary)),
+            Text('Pick a role — each has a tailored experience.', style: TextStyle(color: KemekemColors.textSecondary)),
             const SizedBox(height: 20),
             KRoleSelectCard(
               title: 'Customer',

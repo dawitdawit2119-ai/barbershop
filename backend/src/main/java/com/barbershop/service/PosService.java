@@ -75,10 +75,33 @@ public class PosService {
                                     List<TenderLine> tenders,
                                     UUID appointmentId,
                                     UUID actorUserId) {
+        return processCheckout(branchId, customerId, barberId, subtotal, discount, tip,
+                paymentMethod, items, tenders, appointmentId, actorUserId, null);
+    }
+
+    /**
+     * Full checkout. {@code clientOperationId} is an optional client-generated idempotency key:
+     * a retried request with the same key returns the original order instead of charging twice.
+     */
+    @Transactional
+    public PosOrder processCheckout(UUID branchId, UUID customerId, UUID barberId,
+                                    BigDecimal subtotal, BigDecimal discount, BigDecimal tip,
+                                    String paymentMethod,
+                                    List<CheckoutLineItem> items,
+                                    List<TenderLine> tenders,
+                                    UUID appointmentId,
+                                    UUID actorUserId,
+                                    UUID clientOperationId) {
         if (appointmentId != null) {
             var existing = posOrderRepository.findByAppointmentId(appointmentId);
             if (existing.isPresent()) {
                 return existing.get();
+            }
+        }
+        if (clientOperationId != null) {
+            var replay = posOrderRepository.findByClientOperationId(clientOperationId);
+            if (replay.isPresent()) {
+                return replay.get();
             }
         }
 
@@ -148,6 +171,7 @@ public class PosService {
                 .customer(customer)
                 .barber(barber)
                 .appointment(appointment)
+                .clientOperationId(clientOperationId)
                 .subtotalEtb(serviceSubtotal)
                 .tipEtb(safeTip)
                 .discountEtb(safeDiscount)

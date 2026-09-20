@@ -1327,7 +1327,14 @@ class ManualPaymentSubmission {
   final String paymentMethod;
   final String transactionReference;
   final double amountEtb;
+  /// SUBMITTED, VERIFYING, VERIFIED, REJECTED
   final String status;
+  final String? appointmentId;
+  final DateTime? appointmentStart;
+  final String? serviceName;
+  final String? verifierNotes;
+  final DateTime? createdAt;
+  final DateTime? verifiedAt;
 
   ManualPaymentSubmission({
     required this.id,
@@ -1337,7 +1344,19 @@ class ManualPaymentSubmission {
     required this.transactionReference,
     required this.amountEtb,
     required this.status,
+    this.appointmentId,
+    this.appointmentStart,
+    this.serviceName,
+    this.verifierNotes,
+    this.createdAt,
+    this.verifiedAt,
   });
+
+  bool get isPending => status == 'SUBMITTED' || status == 'VERIFYING';
+  bool get isVerified => status == 'VERIFIED';
+  bool get isRejected => status == 'REJECTED';
+
+  static DateTime? _date(dynamic v) => v is String && v.isNotEmpty ? DateTime.tryParse(v)?.toLocal() : null;
 
   factory ManualPaymentSubmission.fromJson(Map<String, dynamic> json) {
     return ManualPaymentSubmission(
@@ -1348,6 +1367,12 @@ class ManualPaymentSubmission {
       transactionReference: json['transactionReference'] ?? '',
       amountEtb: numToDouble(json['amountEtb']),
       status: json['status'] ?? 'SUBMITTED',
+      appointmentId: json['appointmentId']?.toString(),
+      appointmentStart: _date(json['appointmentStart']),
+      serviceName: json['serviceName'] as String?,
+      verifierNotes: json['verifierNotes'] as String?,
+      createdAt: _date(json['createdAt']),
+      verifiedAt: _date(json['verifiedAt']),
     );
   }
 }

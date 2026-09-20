@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import '../../core/models/models.dart';
 import '../../core/services/api_service.dart';
+import '../../core/theme/kemekem_theme.dart';
 
 Future<bool?> showReviewSheet(BuildContext context, AppointmentSummary appointment) {
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-    backgroundColor: const Color(0xFF1E1E1E),
+    backgroundColor: KemekemColors.surfaceElevated,
     builder: (ctx) => _ReviewSheet(appointment: appointment),
   );
 }
@@ -91,7 +92,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             maxLines: 3,
             decoration: InputDecoration(
               labelText: 'Comment (optional)',
-              labelStyle: const TextStyle(color: Colors.amber),
+              labelStyle: TextStyle(color: KemekemColors.goldBright),
               filled: true,
               fillColor: Colors.black26,
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -100,7 +101,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           const SizedBox(height: 16),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.amber,
+              backgroundColor: KemekemColors.goldBright,
               foregroundColor: Colors.black,
               minimumSize: const Size.fromHeight(48),
             ),
@@ -119,20 +120,30 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
         children: [
-          Expanded(child: Text(label, style: const TextStyle(color: Colors.white70))),
-          ...List.generate(5, (index) {
-            final star = index + 1;
-            return IconButton(
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 32),
-              icon: Icon(
-                star <= value ? Icons.star : Icons.star_border,
-                color: Colors.amber,
-                size: 28,
-              ),
-              onPressed: () => onChanged(star),
-            );
-          }),
+          Expanded(
+            child: Text(label,
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: KemekemColors.textSecondary)),
+          ),
+          Semantics(
+            label: '$label rating, $value out of 5 stars',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(5, (index) {
+                final star = index + 1;
+                return IconButton(
+                  tooltip: '$star star${star == 1 ? '' : 's'}',
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  icon: Icon(
+                    star <= value ? Icons.star : Icons.star_border,
+                    color: KemekemColors.goldBright,
+                    size: 28,
+                  ),
+                  onPressed: () => onChanged(star),
+                );
+              }),
+            ),
+          ),
         ],
       ),
     );

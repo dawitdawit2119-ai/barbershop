@@ -1,0 +1,8 @@
+# Copy this file to android/key.properties (git-ignored) and fill in your release keystore.
+# Generate a keystore with:
+#   keytool -genkey -v -keystore kemekem-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias kemekem
+# storeFile is resolved relative to the android/ directory.
+storeFile=kemekem-release.jks
+storePassword=CHANGE_ME
+keyAlias=kemekem
+keyPassword=CHANGE_ME

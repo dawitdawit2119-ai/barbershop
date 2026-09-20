@@ -28,6 +28,14 @@ public class EmailVerificationService {
                 "Verify your email: /verify-email?token=" + token);
     }
 
+    /** Re-issues a verification token for the signed-in user (no-op when already verified). */
+    @Transactional
+    public void resendForUser(UUID userId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+        sendVerificationEmail(user);
+    }
+
     @Transactional
     public void verifyEmail(String token) {
         User user = userRepository.findByEmailVerificationToken(token)

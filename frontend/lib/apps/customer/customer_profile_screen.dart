@@ -6,6 +6,7 @@ import '../../core/services/customer_profile_state.dart';
 import '../../core/theme/kemekem_theme.dart';
 import '../../core/widgets/k_layouts.dart';
 import '../../core/widgets/k_widgets.dart';
+import '../../core/widgets/skeletons.dart';
 import '../auth/account_settings_screen.dart';
 
 class CustomerProfileScreen extends StatefulWidget {
@@ -114,7 +115,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
         title: const Text('Your profile'),
       ),
       body: profileState.loading && profileState.profile == null
-          ? const Center(child: CircularProgressIndicator(color: KemekemColors.goldBright))
+          ? const KSkeletonScreen(showStats: false, rows: 6)
           : Padding(
               padding: const EdgeInsets.all(24),
               child: Column(
@@ -134,9 +135,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                   DropdownButtonFormField<String>(
                     initialValue: _preferredPayment,
                     decoration: const InputDecoration(labelText: 'Preferred payment'),
-                    items: _paymentOptions
-                        .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                        .toList(),
+                    items: _paymentOptions.map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
                     onChanged: (v) => setState(() => _preferredPayment = v ?? _preferredPayment),
                   ),
                   const SizedBox(height: 14),
@@ -178,7 +177,7 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                     const SizedBox(height: 20),
                     Text(
                       '${profileState.profile!.totalVisits} visits with Kemekem',
-                      style: const TextStyle(color: KemekemColors.textMuted, fontSize: 13),
+                      style: TextStyle(color: KemekemColors.textMuted, fontSize: 13),
                     ),
                   ],
                   const SizedBox(height: 24),
@@ -188,11 +187,11 @@ class _CustomerProfileScreenState extends State<CustomerProfileScreen> {
                       MaterialPageRoute(builder: (_) => const AccountSettingsScreen()),
                     ),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    child: const ListTile(
+                    child: ListTile(
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(Icons.security_rounded, color: KemekemColors.goldBright),
-                      title: Text('Account & security'),
-                      subtitle: Text('Sessions, email verification'),
+                      title: const Text('Account & security'),
+                      subtitle: const Text('Sessions, email verification'),
                       trailing: Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
                     ),
                   ),

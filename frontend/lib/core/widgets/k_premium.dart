@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/kemekem_theme.dart';
+import '../utils/money.dart';
+import 'a11y.dart';
 
 
 /// Ambient hero background with soft gold orbs — Uber/modern app feel.
@@ -71,7 +73,7 @@ class KQuickAction extends StatelessWidget {
             child: Icon(icon, color: highlight ? Colors.black : KemekemColors.textPrimary, size: 24),
           ),
           const SizedBox(height: 8),
-          Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: KemekemColors.textSecondary)),
+          Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: KemekemColors.textSecondary)),
         ],
       ),
     );
@@ -125,12 +127,12 @@ class KRebookCard extends StatelessWidget {
                     const KBadge(label: 'PRO', compact: true),
                   ],
                 ),
-                Text(serviceName, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
+                Text(serviceName, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
                 if (rating != null && rating! > 0)
                   Row(
                     children: [
-                      const Icon(Icons.star_rounded, color: KemekemColors.gold, size: 14),
-                      Text(' ${rating!.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12, color: KemekemColors.gold)),
+                      Icon(Icons.star_rounded, color: KemekemColors.gold, size: 14),
+                      Text(' ${rating!.toStringAsFixed(1)}', style: TextStyle(fontSize: 12, color: KemekemColors.gold)),
                     ],
                   ),
               ],
@@ -241,7 +243,7 @@ class PremiumShopCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                const Positioned(top: 14, left: 14, child: KBadge(label: 'OPEN · 9–22', color: KemekemColors.success)),
+                Positioned(top: 14, left: 14, child: KBadge(label: 'OPEN · 9–22', color: KemekemColors.success)),
                 if (onReviews != null)
                   Positioned(
                     top: 14,
@@ -251,11 +253,11 @@ class PremiumShopCard extends StatelessWidget {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.65), borderRadius: BorderRadius.circular(KemekemRadii.pill)),
-                        child: const Row(
+                        child: Row(
                           children: [
                             Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 14),
-                            SizedBox(width: 4),
-                            Text('Reviews', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                            const SizedBox(width: 4),
+                            const Text('Reviews', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
                           ],
                         ),
                       ),
@@ -268,7 +270,7 @@ class PremiumShopCard extends StatelessWidget {
                     onTap: onBook,
                     child: Container(
                       padding: const EdgeInsets.all(10),
-                      decoration: const BoxDecoration(color: KemekemColors.textPrimary, shape: BoxShape.circle),
+                      decoration: BoxDecoration(color: KemekemColors.textPrimary, shape: BoxShape.circle),
                       child: const Icon(Icons.favorite_border_rounded, color: Colors.black, size: 18),
                     ),
                   ),
@@ -282,22 +284,23 @@ class PremiumShopCard extends StatelessWidget {
                 children: [
                   Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17, letterSpacing: -0.3)),
                   const SizedBox(height: 4),
-                  Text('$area · $barberCount barbers', style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
+                  Text('$area · $barberCount barbers', style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
                   const SizedBox(height: 14),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Row(
                         children: [
-                          const Icon(Icons.near_me_rounded, size: 14, color: KemekemColors.textMuted),
+                          Icon(Icons.near_me_rounded, size: 14, color: KemekemColors.textMuted),
                           const SizedBox(width: 4),
-                          Text(distance, style: const TextStyle(color: KemekemColors.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
+                          Text(distance, style: TextStyle(color: KemekemColors.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
                         ],
                       ),
                       if (onBook != null)
-                        GestureDetector(
+                        KTapTarget(
                           onTap: onBook,
-                          child: const Text('Book now →', style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w700, fontSize: 14)),
+                          label: 'Book at $name',
+                          child: Text('Book now →', style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w700, fontSize: 14)),
                         ),
                     ],
                   ),
@@ -351,7 +354,7 @@ class KMapLocationPicker extends StatelessWidget {
                   top: 60.0 + (i * 50) % 160,
                   child: _MapPin(selected: items[i].id == selectedId, onTap: () => onSelect(items[i])),
                 ),
-              const Positioned(
+              Positioned(
                 bottom: 24,
                 left: 0,
                 right: 0,
@@ -443,7 +446,7 @@ class _LocationSheet extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
               gradient: KemekemGradients.shop(0),
             ),
-            child: const Icon(Icons.storefront_rounded, color: KemekemColors.gold),
+            child: Icon(Icons.storefront_rounded, color: KemekemColors.gold),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -545,7 +548,7 @@ class BarberSelectCard extends StatelessWidget {
                 gradient: KemekemGradients.avatar(name),
                 border: Border.all(color: KemekemColors.gold.withValues(alpha: 0.4)),
               ),
-              child: Center(child: Text(name[0], style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: KemekemColors.goldBright))),
+              child: Center(child: Text(name[0], style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800, color: KemekemColors.goldBright))),
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -561,13 +564,13 @@ class BarberSelectCard extends StatelessWidget {
                   const SizedBox(height: 4),
                   Row(
                     children: [
-                      const Icon(Icons.star_rounded, color: KemekemColors.gold, size: 16),
-                      Text(' $rating · $reviews reviews', style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
+                      Icon(Icons.star_rounded, color: KemekemColors.gold, size: 16),
+                      Text(' $rating · $reviews reviews', style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
                     ],
                   ),
                   if (fastest)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
                       child: KBadge(label: 'FASTEST SLOT', color: KemekemColors.success),
                     ),
                 ],
@@ -599,11 +602,18 @@ class ServiceSelectTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return Semantics(
+      button: true,
+      label: '$name, $minutes minutes, ${formatEtb(priceEtb)}',
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(KemekemRadii.lg),
+        child: InkWell(
       onTap: () {
         HapticFeedback.lightImpact();
         onTap();
       },
+      borderRadius: BorderRadius.circular(KemekemRadii.lg),
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.all(20),
@@ -620,12 +630,12 @@ class ServiceSelectTile extends StatelessWidget {
                 children: [
                   Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17, letterSpacing: -0.3)),
                   const SizedBox(height: 6),
-                  Text(description, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13, height: 1.35)),
+                  Text(description, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13, height: 1.35)),
                   const SizedBox(height: 10),
                   Row(
                     children: [
-                      const Icon(Icons.schedule_rounded, size: 14, color: KemekemColors.textMuted),
-                      Text(' $minutes min', style: const TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
+                      Icon(Icons.schedule_rounded, size: 14, color: KemekemColors.textMuted),
+                      Text(' $minutes min', style: TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
                     ],
                   ),
                 ],
@@ -634,11 +644,13 @@ class ServiceSelectTile extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(priceEtb.toStringAsFixed(0), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 22, color: KemekemColors.goldBright)),
-                const Text('ETB', style: TextStyle(color: KemekemColors.textMuted, fontSize: 11, fontWeight: FontWeight.w600)),
+                Text(formatEtb(priceEtb, withSuffix: false), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 22, color: KemekemColors.goldBright)),
+                Text('ETB', style: TextStyle(color: KemekemColors.textMuted, fontSize: 11, fontWeight: FontWeight.w600)),
               ],
             ),
           ],
+        ),
+      ),
         ),
       ),
     );
@@ -652,6 +664,10 @@ class KStickyBookingFooter extends StatelessWidget {
   final String buttonLabel;
   final VoidCallback onConfirm;
   final bool loading;
+  /// When false, the button is disabled (e.g. no time slot chosen yet) and [disabledHint],
+  /// if given, replaces the summary line so the user knows what's missing.
+  final bool enabled;
+  final String? disabledHint;
 
   const KStickyBookingFooter({
     super.key,
@@ -660,10 +676,13 @@ class KStickyBookingFooter extends StatelessWidget {
     required this.buttonLabel,
     required this.onConfirm,
     this.loading = false,
+    this.enabled = true,
+    this.disabledHint,
   });
 
   @override
   Widget build(BuildContext context) {
+    final canConfirm = enabled && !loading;
     return Container(
       padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + MediaQuery.of(context).padding.bottom),
       decoration: BoxDecoration(
@@ -677,7 +696,10 @@ class KStickyBookingFooter extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(summary, style: const TextStyle(color: Colors.black54, fontSize: 12)),
+                Text(
+                  !enabled && disabledHint != null ? disabledHint! : summary,
+                  style: TextStyle(color: !enabled ? KemekemColors.gold : Colors.black54, fontSize: 12),
+                ),
                 Text(price, style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w800, fontSize: 20)),
               ],
             ),
@@ -685,10 +707,11 @@ class KStickyBookingFooter extends StatelessWidget {
           SizedBox(
             height: 52,
             child: ElevatedButton(
-              onPressed: loading ? null : onConfirm,
+              onPressed: canConfirm ? onConfirm : null,
               style: ElevatedButton.styleFrom(
                 backgroundColor: Colors.black,
                 foregroundColor: Colors.white,
+                disabledBackgroundColor: Colors.black26,
                 padding: const EdgeInsets.symmetric(horizontal: 28),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(KemekemRadii.pill)),
               ),

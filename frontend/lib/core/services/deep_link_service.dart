@@ -7,45 +7,76 @@ import '../../apps/auth/reset_password_screen.dart';
 import '../../apps/customer/booking_flow_screen.dart';
 
 /// Handles kemekem:// and https deep links for reset password, email verify, and booking.
+///
+/// Initialised once at app level with the root [GlobalKey<NavigatorState>] so links work
+/// *before* login (password reset / email verification arrive by email while logged out).
+/// Booking links need a signed-in customer; they are parked in [pendingBooking] and
+/// consumed by the customer shell after authentication.
 class DeepLinkService {
   static final _appLinks = AppLinks();
   static StreamSubscription<Uri>? _sub;
+  static GlobalKey<NavigatorState>? _navigatorKey;
 
-  static Future<void> init(BuildContext context) async {
-    final initial = await _appLinks.getInitialLink();
-    if (context.mounted) await _handleUri(initial, context);
+  /// A booking link that arrived while logged out (or before the customer shell mounted).
+  static BookingPrefill? pendingBooking;
+
+  static Future<void> init(GlobalKey<NavigatorState> navigatorKey) async {
+    _navigatorKey = navigatorKey;
+    try {
+      final initial = await _appLinks.getInitialLink();
+      await _handleUri(initial);
+    } catch (_) {
+      // Platform without deep link support (tests/desktop): ignore.
+    }
     _sub?.cancel();
-    _sub = _appLinks.uriLinkStream.listen((uri) {
-      if (context.mounted) _handleUri(uri, context);
-    });
+    _sub = _appLinks.uriLinkStream.listen((uri) => _handleUri(uri), onError: (_) {});
   }
 
   static void dispose() => _sub?.cancel();
 
-  static Future<void> _handleUri(Uri? uri, BuildContext context) async {
-    if (uri == null || !context.mounted) return;
+  /// Consumes a parked booking link. Returns null when there is none.
+  static BookingPrefill? takePendingBooking() {
+    final p = pendingBooking;
+    pendingBooking = null;
+    return p;
+  }
 
-    if (uri.pathSegments.contains('reset-password') || uri.queryParameters.containsKey('token')) {
+  static NavigatorState? get _nav => _navigatorKey?.currentState;
+
+  static Future<void> _handleUri(Uri? uri) async {
+    if (uri == null) return;
+
+    if (uri.pathSegments.contains('reset-password') ||
+        (uri.queryParameters.containsKey('token') && !uri.pathSegments.contains('verify-email'))) {
       final token = uri.queryParameters['token'];
-      if (token != null && context.mounted) {
-        Navigator.of(context).push(MaterialPageRoute(builder: (_) => ResetPasswordScreen(initialToken: token)));
+      if (token != null && token.isNotEmpty) {
+        _nav?.push(MaterialPageRoute(builder: (_) => ResetPasswordScreen(initialToken: token)));
       }
       return;
     }
 
     if (uri.pathSegments.contains('verify-email')) {
       final token = uri.queryParameters['token'];
-      if (context.mounted) {
-        Navigator.of(context).push(MaterialPageRoute(builder: (_) => EmailVerifyScreen(initialToken: token)));
-      }
+      _nav?.push(MaterialPageRoute(builder: (_) => EmailVerifyScreen(initialToken: token)));
       return;
     }
 
     final branchId = uri.queryParameters['branchId'] ?? uri.queryParameters['branch'];
-    if (branchId != null && context.mounted) {
-      Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => BookingFlowScreen(prefill: BookingPrefill(branchId: branchId))),
-      );
+    if (branchId != null && branchId.isNotEmpty) {
+      final prefill = BookingPrefill(branchId: branchId);
+      final nav = _nav;
+      // Only push directly when a navigator is mounted under an authenticated shell;
+      // otherwise park it for the customer shell to pick up after login.
+      if (nav != null && _customerShellReady) {
+        nav.push(MaterialPageRoute(builder: (_) => BookingFlowScreen(prefill: prefill)));
+      } else {
+        pendingBooking = prefill;
+      }
     }
   }
+
+  static bool _customerShellReady = false;
+
+  /// The customer shell calls this on mount / unmount so booking links route correctly.
+  static void setCustomerShellReady(bool ready) => _customerShellReady = ready;
 }

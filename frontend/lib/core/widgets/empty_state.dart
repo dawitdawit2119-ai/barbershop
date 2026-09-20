@@ -38,7 +38,7 @@ class KEmptyState extends StatelessWidget {
               Text(
                 description!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: KemekemColors.textMuted, fontSize: 13, height: 1.4),
+                style: TextStyle(color: KemekemColors.textMuted, fontSize: 13, height: 1.4),
               ),
             ],
             if (actionLabel != null && onAction != null) ...[

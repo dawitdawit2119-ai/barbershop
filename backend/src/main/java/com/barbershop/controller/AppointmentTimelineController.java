@@ -106,29 +106,9 @@ public class AppointmentTimelineController {
         return ResponseEntity.ok(dto);
     }
 
-    @PostMapping("/{appointmentId}/complete")
-    @Transactional
-    public ResponseEntity<DynamicEtaEngine.TimelineEtaDto> completeService(@PathVariable UUID appointmentId) {
-        AuthenticatedUser user = SecurityUtils.requireAuthenticated();
-        Appointment appt = tenantAccessService.requireAppointmentAccess(user, appointmentId);
-
-        appt.setStatus("COMPLETED");
-        if (appt.getActualEnd() == null) {
-            appt.setActualEnd(ZonedDateTime.now());
-        }
-        if (appt.getActualStart() == null) {
-            appt.setActualStart(appt.getActualEnd().minusMinutes(appt.getDurationMinutes() != null ? appt.getDurationMinutes() : 30));
-        }
-        if (appt.getActualArrival() == null) {
-            appt.setActualArrival(appt.getActualStart());
-        }
-        Appointment saved = appointmentRepository.save(appt);
-
-        DynamicEtaEngine.TimelineEtaDto dto = etaEngine.calculateEtaForAppointment(saved.getId());
-        broadcastTimelineChange(saved.getBranch().getId(), saved.getId(), dto);
-
-        return ResponseEntity.ok(dto);
-    }
+    // NOTE: completion lives in AppointmentController (POST /{id}/complete) because it must run the
+    // full POS → inventory → passport → commission unit of work. A status-only duplicate here made
+    // the two mappings ambiguous and prevented the application from starting.
 
     @GetMapping("/barbers/{barberId}/timeline")
     public ResponseEntity<List<DynamicEtaEngine.TimelineEtaDto>> getBarberTimeline(

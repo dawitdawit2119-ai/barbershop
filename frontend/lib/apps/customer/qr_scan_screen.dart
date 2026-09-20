@@ -45,7 +45,8 @@ class _QrScanScreenState extends State<QrScanScreen> {
       final segments = uri.pathSegments;
       if (segments.isNotEmpty) return segments.last;
     }
-    final uuid = RegExp(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', caseSensitive: false).firstMatch(raw);
+    final uuid =
+        RegExp(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', caseSensitive: false).firstMatch(raw);
     return uuid?.group(0);
   }
 
@@ -68,7 +69,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
               width: double.infinity,
               color: Colors.black87,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-              child: const Text(
+              child: Text(
                 'Point camera at a Kemekem branch QR code to instant-book',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w600, fontSize: 14),

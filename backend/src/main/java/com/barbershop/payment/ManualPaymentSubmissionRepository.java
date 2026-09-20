@@ -11,4 +11,5 @@ import java.util.UUID;
 public interface ManualPaymentSubmissionRepository extends JpaRepository<ManualPaymentSubmission, UUID> {
     List<ManualPaymentSubmission> findByStatusOrderByCreatedAtDesc(String status);
     Optional<ManualPaymentSubmission> findByTransactionReference(String transactionReference);
+    List<ManualPaymentSubmission> findTop50ByCustomerIdOrderByCreatedAtDesc(UUID customerId);
 }

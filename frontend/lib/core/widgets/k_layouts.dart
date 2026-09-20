@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/kemekem_theme.dart';
+import '../utils/money.dart';
 
 
 /// Diagonal brand panel — login / onboarding hero.
@@ -173,14 +174,14 @@ class KBoardingPass extends StatelessWidget {
                       child: Text('KEMEKEM', style: kemekemLabel(color: KemekemColors.goldBright, spacing: 2)),
                     ),
                     const Spacer(),
-                    const Icon(Icons.confirmation_number_outlined, color: KemekemColors.goldBright, size: 22),
+                    Icon(Icons.confirmation_number_outlined, color: KemekemColors.goldBright, size: 22),
                   ],
                 ),
                 const SizedBox(height: 20),
                 if (header != null) ...[header!, const SizedBox(height: 16)],
                 Text(title, style: kemekemDisplay(context, size: 26)),
                 const SizedBox(height: 4),
-                Text(subtitle, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 14)),
+                Text(subtitle, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 14)),
               ],
             ),
           ),
@@ -239,7 +240,7 @@ class _PerforationLine extends StatelessWidget {
               (_) => Container(
                 width: 10,
                 height: 10,
-                decoration: const BoxDecoration(color: KemekemColors.bg, shape: BoxShape.circle),
+                decoration: BoxDecoration(color: KemekemColors.bg, shape: BoxShape.circle),
               ),
             ),
           ),
@@ -382,8 +383,12 @@ class KTimeSlotGrid extends StatelessWidget {
 /// Square barber grid card.
 class KBarberGridCard extends StatelessWidget {
   final String name;
-  final double rating;
+  /// Null when there's no real rating to show yet (e.g. the "Any available" card) — the
+  /// caption is shown instead rather than fabricating a number.
+  final double? rating;
   final int reviews;
+  /// Overrides the rating line with arbitrary text, e.g. "Fastest available".
+  final String? caption;
   final bool selected;
   final bool fastest;
   final VoidCallback onTap;
@@ -391,8 +396,9 @@ class KBarberGridCard extends StatelessWidget {
   const KBarberGridCard({
     super.key,
     required this.name,
-    required this.rating,
+    this.rating,
     this.reviews = 0,
+    this.caption,
     this.selected = false,
     this.fastest = false,
     required this.onTap,
@@ -400,48 +406,64 @@ class KBarberGridCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        decoration: BoxDecoration(
-          gradient: selected ? KemekemGradients.goldShimmer : KemekemGradients.avatar(name),
+    final subtitle = caption ?? (rating != null ? '★ ${rating!.toStringAsFixed(1)}' : null);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: subtitle != null ? '$name, $subtitle' : name,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(KemekemRadii.lg),
+        child: InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(KemekemRadii.lg),
-          border: Border.all(color: selected ? KemekemColors.goldBright : KemekemColors.border, width: selected ? 2 : 1),
-          boxShadow: selected ? [BoxShadow(color: KemekemColors.gold.withValues(alpha: 0.25), blurRadius: 16)] : null,
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            if (fastest)
-              Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(color: KemekemColors.goldBright, borderRadius: BorderRadius.circular(KemekemRadii.pill)),
-                child: const Text('FASTEST', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w900, color: Colors.black)),
-              ),
-            CircleAvatar(
-              radius: 32,
-              backgroundColor: selected ? Colors.black.withValues(alpha: 0.15) : Colors.black26,
-              child: Text(name[0].toUpperCase(), style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: selected ? Colors.black : Colors.white)),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            decoration: BoxDecoration(
+              gradient: selected ? KemekemGradients.goldShimmer : KemekemGradients.avatar(name),
+              borderRadius: BorderRadius.circular(KemekemRadii.lg),
+              border:
+                  Border.all(color: selected ? KemekemColors.goldBright : KemekemColors.border, width: selected ? 2 : 1),
+              boxShadow: selected ? [BoxShadow(color: KemekemColors.gold.withValues(alpha: 0.25), blurRadius: 16)] : null,
             ),
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                name,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: selected ? Colors.black : Colors.white),
-              ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (fastest)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration:
+                        BoxDecoration(color: KemekemColors.goldBright, borderRadius: BorderRadius.circular(KemekemRadii.pill)),
+                    child: const Text('FASTEST', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w900, color: Colors.black)),
+                  ),
+                CircleAvatar(
+                  radius: 32,
+                  backgroundColor: selected ? Colors.black.withValues(alpha: 0.15) : Colors.black26,
+                  child: Text(name[0].toUpperCase(),
+                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: selected ? Colors.black : Colors.white)),
+                ),
+                const SizedBox(height: 10),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    name,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: selected ? Colors.black : Colors.white),
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: TextStyle(fontSize: 12, color: selected ? Colors.black54 : KemekemColors.goldBright),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              '★ ${rating.toStringAsFixed(1)}',
-              style: TextStyle(fontSize: 12, color: selected ? Colors.black54 : KemekemColors.goldBright),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -498,7 +520,7 @@ class KServiceMenuRow extends StatelessWidget {
                   Text(name, style: kemekemDisplay(context, size: 18)),
                   if (description.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(description, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Text(description, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13), maxLines: 2, overflow: TextOverflow.ellipsis),
                   ],
                   const SizedBox(height: 8),
                   Text('$minutes min', style: kemekemLabel(color: KemekemColors.textMuted)),
@@ -526,8 +548,8 @@ class KServiceMenuRow extends StatelessWidget {
         border: Border.all(color: KemekemColors.gold.withValues(alpha: 0.3)),
       ),
       child: Text(
-        priceEtb.toStringAsFixed(0),
-        style: const TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w800, fontSize: 16),
+        formatEtb(priceEtb, withSuffix: false),
+        style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.w800, fontSize: 16),
       ),
     );
   }

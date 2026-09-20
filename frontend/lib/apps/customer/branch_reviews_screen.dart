@@ -4,6 +4,8 @@ import '../../core/services/api/customer_api.dart';
 import '../../core/theme/kemekem_theme.dart';
 import '../../core/widgets/empty_state.dart';
 import '../../core/widgets/k_layouts.dart';
+import '../../core/widgets/motion.dart';
+import '../../core/widgets/skeletons.dart';
 
 class BranchReviewsScreen extends StatefulWidget {
   final String branchId;
@@ -44,7 +46,7 @@ class _BranchReviewsScreenState extends State<BranchReviewsScreen> {
         title: Text('Reviews · ${widget.branchName}'),
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator(color: KemekemColors.goldBright))
+          ? const KSkeletonScreen(showStats: false, rows: 4)
           : _reviews.isEmpty
               ? const KEmptyState(
                   icon: Icons.star_outline_rounded,
@@ -57,32 +59,44 @@ class _BranchReviewsScreenState extends State<BranchReviewsScreen> {
                   separatorBuilder: (_, __) => const SizedBox(height: 12),
                   itemBuilder: (_, i) {
                     final r = _reviews[i];
-                    return KBentoTile(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(r.barberName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white)),
-                              Row(
-                                children: [
-                                  const Icon(Icons.star_rounded, size: 16, color: KemekemColors.goldBright),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    r.overallRating.toStringAsFixed(1),
-                                    style: const TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 14),
-                                  ),
-                                ],
-                              ),
+                    return KFadeSlideIn(
+                      index: i,
+                      child: KBentoTile(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(r.barberName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold, fontSize: 15, color: Colors.white)),
+                                ),
+                                const SizedBox(width: 8),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.star_rounded, size: 16, color: KemekemColors.goldBright),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      r.overallRating.toStringAsFixed(1),
+                                      style: TextStyle(
+                                          color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                            if (r.comment != null && r.comment!.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Text(r.comment!, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
                             ],
-                          ),
-                          if (r.comment != null && r.comment!.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Text(r.comment!, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
                           ],
-                        ],
+                        ),
                       ),
                     );
                   },

@@ -70,6 +70,13 @@ public class AuthController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/resend-verification")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<Void> resendVerification(@AuthenticationPrincipal AuthenticatedUser user) {
+        emailVerificationService.resendForUser(user.getUserId());
+        return ResponseEntity.accepted().build();
+    }
+
     @GetMapping("/sessions")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<List<SessionService.SessionSummary>> listSessions(

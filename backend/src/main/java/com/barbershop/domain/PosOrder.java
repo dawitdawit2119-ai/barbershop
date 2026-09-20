@@ -35,6 +35,10 @@ public class PosOrder {
     @JoinColumn(name = "appointment_id")
     private Appointment appointment;
 
+    /** Client-generated idempotency key (see V49). Null for server-initiated orders. */
+    @Column(name = "client_operation_id")
+    private UUID clientOperationId;
+
     @Column(name = "subtotal_etb", nullable = false)
     private BigDecimal subtotalEtb;
 

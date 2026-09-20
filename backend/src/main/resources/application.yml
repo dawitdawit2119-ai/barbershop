@@ -101,3 +101,12 @@ logging:
     root: INFO
     com.barbershop: DEBUG
 
+
+demo:
+  # Seeds README demo accounts (password123) on startup. Never enable in production.
+  seed-enabled: ${DEMO_SEED_ENABLED:true}
+
+leul:
+  verifier:
+    # Shared secret for the automated Leul Verifier webhook. Webhook stays disabled while empty.
+    api-key: ${LEUL_VERIFIER_API_KEY:}

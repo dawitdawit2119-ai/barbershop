@@ -10,6 +10,13 @@ class ApiResult<T> {
   const ApiResult.failure(this.error, {this.statusCode}) : data = null;
 
   bool get isSuccess => error == null;
+
+  /// True when the request never reached the server (no connectivity, timeout, DNS failure).
+  /// Callers use this to decide between "queue for offline replay" and "show the server's answer".
+  bool get isNetworkError => !isSuccess && statusCode == null;
+
+  /// True when the server rejected the request (4xx/5xx). Never queue these for replay.
+  bool get isServerRejection => !isSuccess && statusCode != null;
 }
 
 String errorFromResponse(http.Response? response) {

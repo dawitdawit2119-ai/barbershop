@@ -17,6 +17,8 @@ public interface PosOrderRepository extends JpaRepository<PosOrder, UUID> {
 
     Optional<PosOrder> findByAppointmentId(UUID appointmentId);
 
+    Optional<PosOrder> findByClientOperationId(UUID clientOperationId);
+
     @Query("SELECT o FROM PosOrder o WHERE o.customer.id = :customerId AND o.branch.organization.id = :orgId")
     List<PosOrder> findByCustomerIdAndBranchOrganizationId(@Param("customerId") UUID customerId,
                                                            @Param("orgId") UUID orgId);

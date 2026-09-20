@@ -87,7 +87,7 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
       initialTime: initial,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
-          colorScheme: const ColorScheme.dark(primary: KemekemColors.goldBright),
+          colorScheme: ColorScheme.dark(primary: KemekemColors.goldBright),
         ),
         child: child!,
       ),
@@ -285,7 +285,7 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
             onTap: () => setState(() => _expanded = !_expanded),
             child: Row(
               children: [
-                const Icon(Icons.calendar_month_rounded, color: KemekemColors.goldBright, size: 20),
+                Icon(Icons.calendar_month_rounded, color: KemekemColors.goldBright, size: 20),
                 const SizedBox(width: 8),
                 Expanded(child: Text('MY AVAILABILITY', style: kemekemLabel(color: KemekemColors.goldBright))),
                 Switch(
@@ -307,9 +307,9 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
           if (_expanded) ...[
             const SizedBox(height: 12),
             if (_loading)
-              const Center(
+              Center(
                 child: Padding(
-                  padding: EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(16),
                   child: CircularProgressIndicator(color: KemekemColors.goldBright),
                 ),
               )
@@ -336,7 +336,7 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
                     onTap: s.active ? () => _editScheduleTimes(idx) : null,
                     child: Text(
                       '${s.startTime} – ${s.endTime}${s.active ? ' · tap to edit' : ''}',
-                      style: const TextStyle(fontSize: 11, color: KemekemColors.goldBright),
+                      style: TextStyle(fontSize: 11, color: KemekemColors.goldBright),
                     ),
                   ),
                   value: s.active,
@@ -361,7 +361,7 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
                 ],
               ),
               if (_breaks.isEmpty)
-                const Text('No recurring breaks', style: TextStyle(color: KemekemColors.textMuted, fontSize: 12))
+                Text('No recurring breaks', style: TextStyle(color: KemekemColors.textMuted, fontSize: 12))
               else
                 ..._breaks.map(
                   (b) => ListTile(
@@ -390,7 +390,7 @@ class _BarberAvailabilityPanelState extends State<BarberAvailabilityPanel> {
                 ],
               ),
               if (_timeOff.isEmpty)
-                const Text('No upcoming time off', style: TextStyle(color: KemekemColors.textMuted, fontSize: 12))
+                Text('No upcoming time off', style: TextStyle(color: KemekemColors.textMuted, fontSize: 12))
               else
                 ..._timeOff.map(
                   (t) => ListTile(

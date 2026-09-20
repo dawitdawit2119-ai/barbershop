@@ -8,6 +8,8 @@ import '../../core/services/app_branch_state.dart';
 import '../../core/services/location_service.dart';
 import '../../core/theme/kemekem_theme.dart';
 import '../../core/widgets/k_widgets.dart';
+import '../../core/widgets/motion.dart';
+import '../../core/widgets/skeletons.dart';
 import 'booking_flow_screen.dart';
 import 'widgets/branch_detail_sheet.dart';
 
@@ -34,8 +36,9 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
     _load();
   }
 
-  List<DiscoveryBranch> get _mappedBranches =>
-      _branches.where((b) => b.latitude != null && b.longitude != null).toList();
+  List<DiscoveryBranch> get _mappedBranches => _branches
+      .where((b) => b.latitude != null && b.longitude != null)
+      .toList();
 
   Future<void> _load() async {
     setState(() {
@@ -93,7 +96,8 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
     final branch = _selected;
     if (branch == null) return;
     context.read<AppBranchState>().selectBranch(branch.id);
-    Navigator.push(context, MaterialPageRoute(builder: (_) => const BookingFlowScreen()));
+    Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const BookingFlowScreen()));
   }
 
   @override
@@ -105,9 +109,9 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
       fit: StackFit.expand,
       children: [
         if (_loading)
-          const ColoredBox(
+          ColoredBox(
             color: KemekemColors.bg,
-            child: Center(child: CircularProgressIndicator(color: KemekemColors.goldBright)),
+            child: SafeArea(child: KSkeletonScreen(showStats: false, rows: 3)),
           )
         else if (_error != null && _mappedBranches.isEmpty)
           ColoredBox(
@@ -118,9 +122,12 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.map_outlined, size: 48, color: KemekemColors.textMuted),
+                    Icon(Icons.map_outlined,
+                        size: 48, color: KemekemColors.textMuted),
                     const SizedBox(height: 16),
-                    Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: KemekemColors.textMuted)),
+                    Text(_error!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: KemekemColors.textMuted)),
                     const SizedBox(height: 16),
                     KPrimaryButton(label: 'Retry', onPressed: _load),
                   ],
@@ -134,12 +141,14 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
             options: MapOptions(
               initialCenter: _userLocation,
               initialZoom: 13,
-              interactionOptions: const InteractionOptions(flags: InteractiveFlag.all),
+              interactionOptions:
+                  const InteractionOptions(flags: InteractiveFlag.all),
               onTap: (_, __) => setState(() {}),
             ),
             children: [
               TileLayer(
-                urlTemplate: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
+                urlTemplate:
+                    'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
                 subdomains: const ['a', 'b', 'c', 'd'],
                 userAgentPackageName: 'com.kemekem.barbershop',
               ),
@@ -166,9 +175,14 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
                         shape: BoxShape.circle,
                         color: Colors.blueAccent,
                         border: Border.all(color: Colors.white, width: 3),
-                        boxShadow: [BoxShadow(color: Colors.blue.withValues(alpha: 0.4), blurRadius: 8)],
+                        boxShadow: [
+                          BoxShadow(
+                              color: Colors.blue.withValues(alpha: 0.4),
+                              blurRadius: 8)
+                        ],
                       ),
-                      child: const Icon(Icons.person_pin_circle, color: Colors.white, size: 18),
+                      child: const Icon(Icons.person_pin_circle,
+                          color: Colors.white, size: 18),
                     ),
                   ),
                   ..._mappedBranches.map((branch) {
@@ -178,28 +192,41 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
                       point: LatLng(branch.latitude!, branch.longitude!),
                       width: isSelected ? 52 : 44,
                       height: isSelected ? 52 : 44,
-                      child: GestureDetector(
-                        onTap: () => _selectBranch(branch),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: isSelected ? KemekemColors.goldBright : KemekemColors.surfaceElevated,
-                            border: Border.all(
-                              color: isActiveBranch ? Colors.white : KemekemColors.gold,
-                              width: isSelected ? 3 : 2,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: KemekemColors.gold.withValues(alpha: isSelected ? 0.45 : 0.2),
-                                blurRadius: isSelected ? 16 : 8,
+                      child: Semantics(
+                        button: true,
+                        selected: isSelected,
+                        label:
+                            '${branch.name}${isActiveBranch ? ', your branch' : ''}',
+                        child: GestureDetector(
+                          onTap: () => _selectBranch(branch),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isSelected
+                                  ? KemekemColors.goldBright
+                                  : KemekemColors.surfaceElevated,
+                              border: Border.all(
+                                color: isActiveBranch
+                                    ? Colors.white
+                                    : KemekemColors.gold,
+                                width: isSelected ? 3 : 2,
                               ),
-                            ],
-                          ),
-                          child: Icon(
-                            Icons.content_cut_rounded,
-                            color: isSelected ? Colors.black : KemekemColors.goldBright,
-                            size: isSelected ? 22 : 18,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: KemekemColors.gold.withValues(
+                                      alpha: isSelected ? 0.45 : 0.2),
+                                  blurRadius: isSelected ? 16 : 8,
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              Icons.content_cut_rounded,
+                              color: isSelected
+                                  ? Colors.black
+                                  : KemekemColors.goldBright,
+                              size: isSelected ? 22 : 18,
+                            ),
                           ),
                         ),
                       ),
@@ -209,103 +236,123 @@ class _DiscoveryMapScreenState extends State<DiscoveryMapScreen> {
               ),
             ],
           ),
-          SafeArea(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(12, widget.embedded ? 4 : 8, 12, 0),
-              child: Row(
-                children: [
-                  if (!widget.embedded) ...[
-                    _MapIconButton(icon: Icons.arrow_back_rounded, onTap: () => Navigator.pop(context)),
-                    const SizedBox(width: 10),
-                  ],
-                  Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: BoxDecoration(
-                        color: KemekemColors.surfaceElevated.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(KemekemRadii.pill),
-                        border: Border.all(color: KemekemColors.border),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.map_rounded, color: KemekemColors.goldBright, size: 18),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '${_mappedBranches.length} shops nearby',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-                            ),
+        SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(12, widget.embedded ? 4 : 8, 12, 0),
+            child: Row(
+              children: [
+                if (!widget.embedded) ...[
+                  _MapIconButton(
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: 'Back',
+                      onTap: () => Navigator.pop(context)),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    decoration: BoxDecoration(
+                      color:
+                          KemekemColors.surfaceElevated.withValues(alpha: 0.92),
+                      borderRadius: BorderRadius.circular(KemekemRadii.pill),
+                      border: Border.all(color: KemekemColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.map_rounded,
+                            color: KemekemColors.goldBright, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${_mappedBranches.length} shops nearby',
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w600, fontSize: 14),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  _MapIconButton(icon: Icons.my_location_rounded, onTap: () {
-                    _mapController.move(_userLocation, 14);
-                  }),
-                ],
-              ),
+                ),
+                const SizedBox(width: 10),
+                _MapIconButton(
+                    icon: Icons.my_location_rounded,
+                    tooltip: 'My location',
+                    onTap: () {
+                      _mapController.move(_userLocation, 14);
+                    }),
+              ],
             ),
           ),
-          if (!_loading && _mappedBranches.isNotEmpty)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: selected != null ? 0 : 12,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (selected == null)
-                    SizedBox(
-                      height: 118,
-                      child: ListView.separated(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _mappedBranches.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 10),
-                        itemBuilder: (_, index) {
-                          final branch = _mappedBranches[index];
-                          return _MapPreviewCard(
+        ),
+        if (!_loading && _mappedBranches.isNotEmpty)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: selected != null ? 0 : 12,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (selected == null)
+                  SizedBox(
+                    height: 118,
+                    child: ListView.separated(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _mappedBranches.length,
+                      separatorBuilder: (_, __) => const SizedBox(width: 10),
+                      itemBuilder: (_, index) {
+                        final branch = _mappedBranches[index];
+                        return KFadeSlideIn(
+                          index: index,
+                          child: _MapPreviewCard(
                             branch: branch,
                             selected: branch.id == selectedId,
                             onTap: () => _selectBranch(branch),
-                          );
-                        },
-                      ),
-                    )
-                  else
-                    BranchDetailSheet(
-                      branch: selected,
-                      isSelected: selected.id == selectedId,
-                      onSelect: () => context.read<AppBranchState>().selectBranch(selected.id),
-                      onBook: _bookSelected,
+                          ),
+                        );
+                      },
                     ),
-                ],
-              ),
+                  )
+                else
+                  BranchDetailSheet(
+                    branch: selected,
+                    isSelected: selected.id == selectedId,
+                    onSelect: () => context
+                        .read<AppBranchState>()
+                        .selectBranch(selected.id),
+                    onBook: _bookSelected,
+                  ),
+              ],
             ),
-        ],
+          ),
+      ],
     );
   }
 }
 
 class _MapIconButton extends StatelessWidget {
   final IconData icon;
+  final String tooltip;
   final VoidCallback onTap;
 
-  const _MapIconButton({required this.icon, required this.onTap});
+  const _MapIconButton(
+      {required this.icon, required this.tooltip, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: KemekemColors.surfaceElevated.withValues(alpha: 0.92),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Icon(icon, color: KemekemColors.textPrimary, size: 22),
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: KemekemColors.surfaceElevated.withValues(alpha: 0.92),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Icon(icon, color: KemekemColors.textPrimary, size: 22),
+          ),
         ),
       ),
     );
@@ -325,39 +372,57 @@ class _MapPreviewCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 220,
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: KemekemColors.surfaceElevated.withValues(alpha: 0.95),
-          borderRadius: BorderRadius.circular(KemekemRadii.lg),
-          border: Border.all(color: selected ? KemekemColors.goldBright : KemekemColors.border, width: selected ? 1.5 : 1),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(branch.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(
-              branch.distanceKm > 0 ? '${branch.distanceKm.toStringAsFixed(1)} km · ${branch.area}' : branch.area,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 12),
-            ),
-            const Spacer(),
-            Row(
-              children: [
-                if (branch.averageRating > 0) ...[
-                  const Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 14),
-                  Text(' ${branch.averageRating.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12)),
-                  const SizedBox(width: 8),
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${branch.name}, ${branch.area}',
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 220,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: KemekemColors.surfaceElevated.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(KemekemRadii.lg),
+            border: Border.all(
+                color:
+                    selected ? KemekemColors.goldBright : KemekemColors.border,
+                width: selected ? 1.5 : 1),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(branch.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(
+                branch.distanceKm > 0
+                    ? '${branch.distanceKm.toStringAsFixed(1)} km · ${branch.area}'
+                    : branch.area,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    TextStyle(color: KemekemColors.textSecondary, fontSize: 12),
+              ),
+              const Spacer(),
+              Row(
+                children: [
+                  if (branch.averageRating > 0) ...[
+                    Icon(Icons.star_rounded,
+                        color: KemekemColors.goldBright, size: 14),
+                    Text(' ${branch.averageRating.toStringAsFixed(1)}',
+                        style: const TextStyle(fontSize: 12)),
+                    const SizedBox(width: 8),
+                  ],
+                  Text('${branch.barberCount} barbers',
+                      style: TextStyle(
+                          fontSize: 11, color: KemekemColors.textMuted)),
                 ],
-                Text('${branch.barberCount} barbers', style: const TextStyle(fontSize: 11, color: KemekemColors.textMuted)),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
         ),
       ),
     );

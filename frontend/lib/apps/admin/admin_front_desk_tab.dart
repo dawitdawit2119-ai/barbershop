@@ -2,13 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/models/models.dart';
+import '../../core/services/api_result.dart';
 import '../../core/services/api_service.dart';
 import '../../core/services/app_branch_state.dart';
 import '../../core/services/auth_state.dart';
 import '../../core/services/offline_cache_service.dart';
-import '../../core/services/offline_sync_service.dart';
+import '../../core/services/offline_sync_coordinator.dart';
+import '../../core/theme/kemekem_theme.dart';
+import '../../core/utils/user_messages.dart';
+import '../../core/widgets/a11y.dart';
 import '../../core/widgets/appointment_checkout_sheet.dart';
 import '../../core/widgets/empty_state.dart';
+import '../../core/widgets/k_confirm_dialog.dart';
+import '../../core/widgets/k_widgets.dart';
+import '../../core/widgets/motion.dart';
+import '../../core/widgets/offline_sync_banner.dart';
+import '../../core/widgets/skeletons.dart';
+import 'front_desk_booking_sheet.dart';
+import 'widgets/admin_states.dart';
 
 /// Reception / cashier workflow: book on behalf, walk-ins, check-in, no-show, checkout.
 class AdminFrontDeskTab extends StatefulWidget {
@@ -22,44 +33,64 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
   List<AppointmentSummary> _appointments = [];
   List<QueueItem> _queue = [];
   bool _loading = true;
+  String? _error;
+  String? _loadedBranchId;
+  final Set<String> _busy = {};
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final branch = context.watch<AppBranchState>();
+    if (!branch.hasBranch) return;
+    if (_loadedBranchId == branch.selectedBranchId) return;
+    _loadedBranchId = branch.selectedBranchId;
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
     final branchId = context.read<AppBranchState>().selectedBranchId;
-    await OfflineSyncService.replayPendingActions();
-    if (!mounted) return;
-
-    final barbers = await ApiService.listAdminBarbers(branchId);
-    if (!mounted) return;
-
-    final queueFuture = ApiService.getActiveQueue(branchId);
-    final results = barbers.isEmpty
-        ? <List<AppointmentSummary>>[]
-        : await Future.wait(barbers.map((b) => ApiService.getBarberTodayAppointments(b.id)));
-
-    final merged = <AppointmentSummary>[];
-    for (final list in results) {
-      merged.addAll(list);
-    }
-    merged.sort((a, b) {
-      final at = a.startTime ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final bt = b.startTime ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return at.compareTo(bt);
+    if (branchId.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = null;
     });
 
-    final queue = await queueFuture;
-    if (mounted) {
+    try {
+      final sync = context.read<OfflineSyncCoordinator>();
+      if (sync.isOnline && sync.pendingCount > 0) {
+        await sync.syncNow();
+      }
+      if (!mounted) return;
+
+      final barbers = await ApiService.listAdminBarbers(branchId);
+      if (!mounted) return;
+
+      final queueFuture = ApiService.getActiveQueue(branchId);
+      final results = barbers.isEmpty
+          ? <List<AppointmentSummary>>[]
+          : await Future.wait(barbers.map((b) => ApiService.getBarberTodayAppointments(b.id)));
+
+      final merged = <AppointmentSummary>[];
+      for (final list in results) {
+        merged.addAll(list);
+      }
+      merged.sort((a, b) {
+        final at = a.startTime ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final bt = b.startTime ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return at.compareTo(bt);
+      });
+
+      final queue = await queueFuture;
+      if (!mounted) return;
       setState(() {
         _appointments = merged;
         _queue = queue;
-        _loading = false;
       });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = UserMessages.friendly(e.toString()));
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -68,25 +99,62 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
     return session?.access.canOperateFrontDesk == true;
   }
 
-  Future<void> _updateStatus(AppointmentSummary appt, String status) async {
-    final updated = await ApiService.updateAppointmentStatus(appt.id, status);
+  void _toast(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(updated != null ? '${appt.customerName} → $status' : 'Could not update appointment')),
-    );
-    if (updated != null) _load();
+    showKemekemToast(context, message: message, isError: isError);
+  }
+
+  Future<void> _updateStatus(AppointmentSummary appt, String status, {String? confirmTitle, String? confirmMessage}) async {
+    if (_busy.contains(appt.id)) return;
+    if (confirmTitle != null) {
+      final ok = await showKConfirmDialog(
+        context,
+        title: confirmTitle,
+        message: confirmMessage ?? '',
+        confirmLabel: 'Confirm',
+        destructive: true,
+        icon: Icons.person_off_outlined,
+      );
+      if (!ok || !mounted) return;
+    }
+
+    setState(() => _busy.add(appt.id));
+    final result = await ApiService.updateAppointmentStatusResult(appt.id, status);
+    if (!mounted) return;
+    setState(() => _busy.remove(appt.id));
+
+    final label = status.replaceAll('_', ' ').toLowerCase();
+    if (result.isSuccess) {
+      _toast('${appt.customerName} → $label');
+      _load();
+      return;
+    }
+    if (result.isNetworkError) {
+      await OfflineCacheService.enqueueSync({
+        'type': 'update_status',
+        'appointmentId': appt.id,
+        'status': status,
+      });
+      if (!mounted) return;
+      await context.read<OfflineSyncCoordinator>().refreshCounts();
+      _toast(UserMessages.offlineQueued);
+      return;
+    }
+    _toast(UserMessages.friendly(result.error, fallback: "Couldn't update ${appt.customerName}."), isError: true);
   }
 
   Future<void> _checkout(AppointmentSummary appt) async {
-    var target = appt;
-    if (appt.status != 'IN_SERVICE') {
-      await _updateStatus(appt, 'IN_SERVICE');
-      if (!mounted) return;
-      target = appt.copyWithStatus('IN_SERVICE');
+    // Do not flip the status beforehand: the complete endpoint moves the appointment
+    // through IN_SERVICE → COMPLETED itself, so a cancelled sheet leaves nothing changed.
+    final outcome = await showAppointmentCheckoutSheet(context, appt, queueOfflineOnFailure: true);
+    if (!mounted || !outcome.didSomething) return;
+    if (outcome.isQueued) {
+      await context.read<OfflineSyncCoordinator>().refreshCounts();
+      _toast(UserMessages.offlineQueued);
+    } else if (outcome.isCompleted) {
+      _toast('${appt.customerName} checked out');
     }
-    final ok = await showAppointmentCheckoutSheet(context, target);
-    if (!mounted) return;
-    if (ok == true) _load();
+    _load();
   }
 
   Future<void> _reschedule(AppointmentSummary appt) async {
@@ -105,41 +173,72 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
     final start = DateTime(picked.year, picked.month, picked.day, time.hour, time.minute);
     final updated = await ApiService.rescheduleAppointment(appointmentId: appt.id, startTime: start);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(updated != null ? 'Rescheduled ${appt.customerName}' : 'Reschedule failed')),
-    );
-    if (updated != null) _load();
+    if (updated != null) {
+      _toast('Rescheduled ${appt.customerName}');
+      _load();
+    } else {
+      _toast("Couldn't reschedule. The slot may already be taken.", isError: true);
+    }
   }
 
   Future<void> _addWalkIn() async {
     final nameCtrl = TextEditingController();
     final phoneCtrl = TextEditingController(text: '+251');
+    final formKey = GlobalKey<FormState>();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: Colors.grey.shade900,
-        title: const Text('Add walk-in to queue'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Customer name')),
-            TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone'), keyboardType: TextInputType.phone),
-          ],
+        backgroundColor: KemekemColors.surfaceElevated,
+        title: const Text('Add walk-in to queue', maxLines: 1, overflow: TextOverflow.ellipsis),
+        content: Form(
+          key: formKey,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextFormField(
+                controller: nameCtrl,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Customer name'),
+                validator: (v) => (v ?? '').trim().length < 2 ? 'Enter the customer name' : null,
+              ),
+              TextFormField(
+                controller: phoneCtrl,
+                decoration: const InputDecoration(labelText: 'Phone'),
+                keyboardType: TextInputType.phone,
+                validator: validateEthiopianPhone,
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add')),
+          ElevatedButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() != true) return;
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('Add'),
+          ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
     final branchId = context.read<AppBranchState>().selectedBranchId;
-    final result = await ApiService.joinQueue(branchId, nameCtrl.text.trim(), phoneCtrl.text.trim());
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(result.isSuccess ? 'Walk-in added' : (result.error ?? 'Failed'))),
+    final result = await ApiService.joinQueue(
+      branchId,
+      nameCtrl.text.trim(),
+      normalizeEthiopianPhone(phoneCtrl.text.trim()),
     );
-    if (result.isSuccess) _load();
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    if (!mounted) return;
+    if (result.isSuccess) {
+      _toast('Walk-in added');
+      _load();
+    } else {
+      _toast(UserMessages.friendly(result.error, fallback: "Couldn't add the walk-in."), isError: true);
+    }
   }
 
   Future<void> _bookForCustomer() async {
@@ -147,133 +246,50 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
     final catalog = await ApiService.getBookingCatalog(branchId);
     if (!mounted) return;
     if (catalog == null || catalog.services.isEmpty || catalog.barbers.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('No catalog for this branch')));
+      _toast('This branch has no services or barbers to book yet.', isError: true);
       return;
     }
+    final booked = await showFrontDeskBookingSheet(context, branchId: branchId, catalog: catalog);
+    if (!mounted || !booked) return;
+    _toast('Booking created');
+    _load();
+  }
 
-    final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController(text: '+251');
-    String serviceId = catalog.services.first.id;
-    String barberId = catalog.barbers.first.id;
-    DateTime? selectedSlot;
-    List<DateTime> slots = [];
-
-    final booked = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: Colors.grey.shade900,
-          title: const Text('Book for customer'),
-          content: SizedBox(
-            width: 360,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full name')),
-                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone'), keyboardType: TextInputType.phone),
-                  const SizedBox(height: 8),
-                  DropdownButtonFormField<String>(
-                    initialValue: serviceId,
-                    decoration: const InputDecoration(labelText: 'Service'),
-                    items: catalog.services
-                        .map((s) => DropdownMenuItem(value: s.id, child: Text('${s.name} (${s.priceEtb.toStringAsFixed(0)} ETB)')))
-                        .toList(),
-                    onChanged: (v) async {
-                      if (v == null) return;
-                      serviceId = v;
-                      slots = await ApiService.getAvailableSlots(barberId, serviceId, DateTime.now());
-                      selectedSlot = slots.isNotEmpty ? slots.first : null;
-                      setDialogState(() {});
-                    },
-                  ),
-                  DropdownButtonFormField<String>(
-                    initialValue: barberId,
-                    decoration: const InputDecoration(labelText: 'Barber'),
-                    items: catalog.barbers.map((b) => DropdownMenuItem(value: b.id, child: Text(b.fullName))).toList(),
-                    onChanged: (v) async {
-                      if (v == null) return;
-                      barberId = v;
-                      slots = await ApiService.getAvailableSlots(barberId, serviceId, DateTime.now());
-                      selectedSlot = slots.isNotEmpty ? slots.first : null;
-                      setDialogState(() {});
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton(
-                    onPressed: () async {
-                      slots = await ApiService.getAvailableSlots(barberId, serviceId, DateTime.now());
-                      selectedSlot = slots.isNotEmpty ? slots.first : null;
-                      setDialogState(() {});
-                    },
-                    child: Text(selectedSlot == null
-                        ? 'Load today\'s slots'
-                        : 'Slot: ${DateFormat('HH:mm').format(selectedSlot!.toLocal())}'),
-                  ),
-                  if (slots.isNotEmpty)
-                    SizedBox(
-                      height: 120,
-                      child: ListView(
-                        children: slots.take(12).map((s) {
-                          final selected = selectedSlot == s;
-                          return ListTile(
-                            dense: true,
-                            title: Text(DateFormat('EEE HH:mm').format(s.toLocal())),
-                            trailing: selected ? const Icon(Icons.check, color: Colors.amber) : null,
-                            onTap: () => setDialogState(() => selectedSlot = s),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Book')),
-          ],
-        ),
-      ),
-    );
-
-    if (booked != true || !mounted) return;
-    if (phoneCtrl.text.trim().length < 8 || selectedSlot == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Phone and slot required')));
-      return;
-    }
-
-    final customer = await ApiService.lookupOrCreateCustomer(
-      phone: phoneCtrl.text.trim(),
-      fullName: nameCtrl.text.trim().isEmpty ? 'Walk-in Guest' : nameCtrl.text.trim(),
-    );
+  Future<void> _seatWalkIn(QueueItem q) async {
+    if (_busy.contains(q.id)) return;
+    setState(() => _busy.add(q.id));
+    final ApiResult<void> result = await ApiService.updateQueueStatus(q.id, 'IN_CHAIR');
     if (!mounted) return;
-    if (customer == null || customer['id'] == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not resolve customer')));
+    setState(() => _busy.remove(q.id));
+    if (result.isSuccess) {
+      _toast('${q.customerName} seated');
+      _load();
       return;
     }
-
-    final result = await ApiService.createBooking(
-      branchId: branchId,
-      barberId: barberId,
-      serviceId: serviceId,
-      startTime: selectedSlot!,
-      customerId: customer['id'].toString(),
-      notes: 'Booked by front desk',
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(result.isSuccess ? 'Booking created' : (result.error ?? 'Booking failed'))),
-    );
-    if (result.isSuccess) _load();
+    if (result.isNetworkError) {
+      await OfflineCacheService.enqueueSync({
+        'type': 'update_queue',
+        'queueId': q.id,
+        'status': 'IN_CHAIR',
+      });
+      if (!mounted) return;
+      await context.read<OfflineSyncCoordinator>().refreshCounts();
+      _toast(UserMessages.offlineQueued);
+      return;
+    }
+    _toast(UserMessages.friendly(result.error, fallback: "Couldn't seat ${q.customerName}."), isError: true);
   }
 
   Widget? _actionButton(AppointmentSummary appt) {
     if (!_canOperate || appt.status == 'COMPLETED' || appt.status == 'CANCELLED' || appt.status == 'NO_SHOW') {
       return null;
     }
+    if (_busy.contains(appt.id)) {
+      return const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2));
+    }
 
     return PopupMenuButton<String>(
+      tooltip: 'Appointment actions',
       onSelected: (value) async {
         switch (value) {
           case 'checkin':
@@ -286,7 +302,12 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
             await _checkout(appt);
             break;
           case 'noshow':
-            await _updateStatus(appt, 'NO_SHOW');
+            await _updateStatus(
+              appt,
+              'NO_SHOW',
+              confirmTitle: 'Mark ${appt.customerName} as no-show?',
+              confirmMessage: 'The appointment will be closed and the slot freed. This cannot be undone.',
+            );
             break;
           case 'reschedule':
             await _reschedule(appt);
@@ -309,43 +330,103 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
     );
   }
 
+  Widget _sectionTitle(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontWeight: FontWeight.bold, color: KemekemColors.goldBright),
+        ),
+      );
+
+  Widget _queueTile(QueueItem q) {
+    final busy = _busy.contains(q.id);
+    return Card(
+      color: KemekemColors.surfaceElevated,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: ListTile(
+        title: Text(q.customerName, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text('#${q.queueNumber} • ${q.status} • ~${q.estimatedWaitMinutes} min', maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: _canOperate
+            ? (busy
+                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                : TextButton(onPressed: () => _seatWalkIn(q), child: const Text('Seat')))
+            : null,
+      ),
+    );
+  }
+
+  Widget _appointmentTile(AppointmentSummary appt) {
+    final action = _actionButton(appt);
+    final time = appt.startTime != null ? DateFormat('HH:mm').format(appt.startTime!) : '--:--';
+    return Card(
+      color: KemekemColors.surfaceElevated,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: ListTile(
+        title: Text(appt.customerName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          '${appt.serviceName} • ${appt.barberName ?? 'Barber'} • $time • ${appt.status.replaceAll('_', ' ')}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        trailing: action,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final branch = context.watch<AppBranchState>();
+    if (!branch.hasBranch) {
+      return AdminBranchRequiredState(loading: branch.loading);
+    }
     if (_loading) {
-      return const Center(child: CircularProgressIndicator(color: Colors.amber));
+      return const KSkeletonScreen(rows: 5, showStats: false);
+    }
+    if (_error != null) {
+      return AdminErrorState(message: _error!, onRetry: _load);
     }
 
     return RefreshIndicator(
       onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          const SliverToBoxAdapter(child: OfflineSyncBanner()),
           if (_canOperate)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
-                  onPressed: _bookForCustomer,
-                  icon: const Icon(Icons.event_available),
-                  label: const Text('Book for customer'),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(backgroundColor: KemekemColors.goldBright, foregroundColor: Colors.black),
+                      onPressed: _bookForCustomer,
+                      icon: const Icon(Icons.event_available),
+                      label: const Text('Book for customer'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _addWalkIn,
+                      icon: const Icon(Icons.person_add_alt),
+                      label: const Text('Add walk-in'),
+                    ),
+                  ],
                 ),
-                OutlinedButton.icon(
-                  onPressed: _addWalkIn,
-                  icon: const Icon(Icons.person_add_alt),
-                  label: const Text('Add walk-in'),
-                ),
-              ],
+              ),
             ),
-          const SizedBox(height: 16),
-          Text('Walk-in queue (${_queue.length})', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.amber)),
-          const SizedBox(height: 8),
+          SliverToBoxAdapter(
+            child: KLiveAnnouncement(
+              announcement: 'Walk-in queue: ${_queue.length} waiting',
+              child: _sectionTitle('Walk-in queue (${_queue.length})'),
+            ),
+          ),
           if (_queue.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 16),
+            const SliverToBoxAdapter(
               child: SizedBox(
-                height: 120,
+                height: 140,
                 child: KEmptyState(
                   icon: Icons.person_add_alt,
                   title: 'No one waiting',
@@ -354,83 +435,30 @@ class _AdminFrontDeskTabState extends State<AdminFrontDeskTab> {
               ),
             )
           else
-            ..._queue.map(
-              (q) => Card(
-                color: Colors.grey.shade900,
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  title: Text(q.customerName),
-                  subtitle: Text('#${q.queueNumber} • ${q.status} • ~${q.estimatedWaitMinutes} min'),
-                  trailing: _canOperate
-                      ? TextButton(
-                          onPressed: () async {
-                            final messenger = ScaffoldMessenger.of(context);
-                            final result = await ApiService.updateQueueStatus(q.id, 'IN_CHAIR');
-                            if (!mounted) return;
-                            if (!result.isSuccess) {
-                              await OfflineCacheService.enqueueSync({
-                                'type': 'update_queue',
-                                'queueId': q.id,
-                                'status': 'IN_CHAIR',
-                              });
-                              if (!mounted) return;
-                              messenger.showSnackBar(
-                                const SnackBar(content: Text('Offline — seat queued')),
-                              );
-                            }
-                            _load();
-                          },
-                          child: const Text('Seat'),
-                        )
-                      : null,
+            SliverList.builder(
+              itemCount: _queue.length,
+              itemBuilder: (context, i) => KFadeSlideIn(index: i, child: _queueTile(_queue[i])),
+            ),
+          SliverToBoxAdapter(child: _sectionTitle("Today's appointments (${_appointments.length})")),
+          if (_appointments.isEmpty)
+            const SliverToBoxAdapter(
+              child: SizedBox(
+                height: 160,
+                child: KEmptyState(
+                  icon: Icons.event_note_outlined,
+                  title: 'No appointments today',
+                  description: 'Bookings for this branch will show up here as they come in.',
                 ),
               ),
-            ),
-          const SizedBox(height: 8),
-          Text('Today\'s appointments (${_appointments.length})',
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.amber)),
-          const SizedBox(height: 8),
-          if (_appointments.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: Text('No appointments today', style: TextStyle(color: Colors.grey))),
             )
           else
-            ..._appointments.map((appt) {
-              final action = _actionButton(appt);
-              return Card(
-                color: Colors.grey.shade900,
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ListTile(
-                  title: Text(appt.customerName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text(
-                    '${appt.serviceName} • ${appt.barberName ?? 'Barber'} • ${appt.startTime != null ? DateFormat('HH:mm').format(appt.startTime!) : '--:--'} • ${appt.status}',
-                  ),
-                  trailing: action,
-                ),
-              );
-            }),
+            SliverList.builder(
+              itemCount: _appointments.length,
+              itemBuilder: (context, i) => KFadeSlideIn(index: i, child: _appointmentTile(_appointments[i])),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 24)),
         ],
       ),
-    );
-  }
-}
-
-extension on AppointmentSummary {
-  AppointmentSummary copyWithStatus(String status) {
-    return AppointmentSummary(
-      id: id,
-      customerId: customerId,
-      customerName: customerName,
-      customerPhone: customerPhone,
-      serviceName: serviceName,
-      durationMinutes: durationMinutes,
-      servicePriceEtb: servicePriceEtb,
-      startTime: startTime,
-      status: status,
-      notes: notes,
-      barberId: barberId,
-      barberName: barberName,
     );
   }
 }

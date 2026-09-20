@@ -36,6 +36,8 @@ public class PosController {
 
     @Data
     public static class CheckoutRequest {
+        /** Client-generated UUID; the same id replayed returns the original order (no double charge). */
+        private UUID operationId;
         private UUID branchId;
         private UUID customerId;
         private UUID barberId;
@@ -102,7 +104,8 @@ public class PosController {
                 lines,
                 request.getTenders(),
                 null,
-                user.getUserId()
+                user.getUserId(),
+                request.getOperationId()
         );
         return ResponseEntity.ok(order);
     }

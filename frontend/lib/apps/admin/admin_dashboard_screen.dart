@@ -162,7 +162,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
   @override
   Widget build(BuildContext context) {
     if (_visibleTabs.isEmpty || _tabController == null) {
-      return const Scaffold(
+      return Scaffold(
         backgroundColor: KemekemColors.bg,
         body: Center(
           child: Text(
@@ -181,7 +181,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> with Single
         title: Text('Kemekem Ops', style: kemekemDisplay(context, size: 18)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.account_circle_outlined, color: KemekemColors.goldBright, size: 24),
+            icon: Icon(Icons.account_circle_outlined, color: KemekemColors.goldBright, size: 24),
             tooltip: 'Account & Settings',
             onPressed: () => Navigator.push(
               context,

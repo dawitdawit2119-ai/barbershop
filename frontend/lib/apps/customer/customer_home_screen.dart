@@ -1,37 +1,51 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
-import '../../l10n/app_localizations.dart';
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import '../../core/models/models.dart';
-import '../../core/models/auth_session.dart';
 
+import '../../core/models/auth_session.dart';
 import '../../core/models/booking_prefill.dart';
+import '../../core/models/models.dart';
 import '../../core/services/api/customer_api.dart';
+import '../../core/services/api_result.dart';
 import '../../core/services/api_service.dart';
-import 'package:file_picker/file_picker.dart';
 import '../../core/services/app_branch_state.dart';
 import '../../core/services/app_locale_state.dart';
 import '../../core/services/auth_state.dart';
 import '../../core/services/customer_guard.dart';
 import '../../core/services/customer_profile_state.dart';
+import '../../core/services/deep_link_service.dart';
 import '../../core/services/deposit_payment_service.dart';
 import '../../core/services/queue_helpers.dart';
 import '../../core/services/queue_websocket_service.dart';
 import '../../core/services/session_helpers.dart';
 import '../../core/theme/kemekem_theme.dart';
+import '../../core/utils/money.dart';
+import '../../core/utils/user_messages.dart';
+import '../../core/widgets/a11y.dart';
+import '../../core/widgets/empty_state.dart';
+import '../../core/widgets/k_confirm_dialog.dart';
 import '../../core/widgets/k_layouts.dart';
 import '../../core/widgets/k_premium.dart';
 import '../../core/widgets/k_widgets.dart';
+import '../../core/widgets/motion.dart';
+import '../../l10n/app_localizations.dart';
 import 'booking_flow_screen.dart';
 import 'branch_reviews_screen.dart';
+import 'customer_appointments_screen.dart';
+import 'customer_notifications_sheet.dart';
+import 'customer_payments_screen.dart';
 import 'customer_profile_screen.dart';
+import 'deposit_checkout_dialog.dart';
 import 'discovery_hub_screen.dart';
+import 'haircut_passport_sheet.dart';
+import 'manual_payment_sheet.dart';
 import 'review_sheet.dart';
-
+import 'widgets/customer_appointment_row.dart';
+import 'widgets/your_turn_dialog.dart';
 
 class CustomerHomeScreen extends StatefulWidget {
   const CustomerHomeScreen({super.key});
@@ -51,6 +65,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   DiscoveryBranch? _qrBranch;
   List<WaitlistOffer> _waitlistOffers = [];
   List<AppointmentSummary> _upcomingAppointments = [];
+  List<ManualPaymentSubmission> _recentPayments = [];
   double? _rebookBarberRating;
   HaircutHistoryItem? _lastCut;
   bool _loading = true;
@@ -59,9 +74,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   Timer? _refreshTimer;
   final QueueWebSocketService _queueWs = QueueWebSocketService();
   String? _connectedBranchId;
+  int _loadRequestId = 0;
 
-  final TextEditingController _txRefController = TextEditingController();
-  String _manualPaymentMethod = 'TELEBIRR';
+  /// `<queueItemId>:<POS1|NOTIFIED>` of the last "your turn" alert so each transition fires once.
+  String? _turnAlertKey;
+  bool _turnDialogOpen = false;
 
   @override
   void initState() {
@@ -71,27 +88,41 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       if (mounted) setState(() => _wsConnected = connected);
     };
     _refreshTimer = Timer.periodic(const Duration(seconds: 60), (_) => _loadData(silent: true));
+    DeepLinkService.setCustomerShellReady(true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingBooking());
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final branchId = context.watch<AppBranchState>().selectedBranchId;
+    final branchState = context.watch<AppBranchState>();
+    final branchId = branchState.hasBranch ? branchState.selectedBranchId : null;
     if (_connectedBranchId != branchId) {
       _connectedBranchId = branchId;
       _queueWs.disconnect();
-      _queueWs.connect(branchId);
-      _loadData();
+      if (branchId != null) {
+        _queueWs.connect(branchId);
+        _loadData();
+      }
     }
   }
 
   @override
   void dispose() {
+    DeepLinkService.setCustomerShellReady(false);
     _refreshTimer?.cancel();
     _queueWs.disconnect();
-    _txRefController.dispose();
     super.dispose();
   }
+
+  void _consumePendingBooking() {
+    final prefill = DeepLinkService.takePendingBooking();
+    if (prefill == null || !mounted) return;
+    _openBooking(prefill: prefill);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Queue
 
   QueueItem? _resolveQueueItem(List<QueueItem> queue, String phone, QueueItem? previous) {
     if (previous != null) {
@@ -102,6 +133,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       }
     }
     return findActiveQueueItem(queue, phone);
+  }
+
+  List<QueueItem> _waitingQueue([List<QueueItem>? queue]) =>
+      (queue ?? _liveShop?.queue ?? const []).where((q) => q.status == 'WAITING' || q.status == 'NOTIFIED').toList();
+
+  int? _myQueuePosition() {
+    if (_myQueueItem == null || _liveShop == null) return null;
+    final idx = _waitingQueue().indexWhere((q) => q.id == _myQueueItem!.id);
+    return idx >= 0 ? idx + 1 : null;
   }
 
   void _applyQueueUpdate(List<QueueItem> queue) {
@@ -116,247 +156,35 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       _liveShop = _liveShop!.copyWith(queue: queue);
       _myQueueItem = myItem;
     });
+    _maybeAlertYourTurn();
   }
 
-  Future<void> _loadData({bool silent = false}) async {
-    if (!silent) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-
-    final branchId = context.read<AppBranchState>().selectedBranchId;
-    final profileState = context.read<CustomerProfileState>();
-    final session = context.read<AuthState>().session;
-    if (session?.customerId != null) {
-      await profileState.loadForSession(session);
-    }
-
-    final qrBranchPreview = await ApiService.getBranchQr(branchId);
-    final lat = qrBranchPreview?.latitude ?? 9.0100;
-    final lng = qrBranchPreview?.longitude ?? 38.7600;
-
-    final results = await Future.wait([
-      ApiService.getLiveShopStatus(branchId),
-      ApiService.getMyLoyalty(),
-      ApiService.getMyMembership(),
-      ApiService.getReviewableAppointments(),
-      ApiService.getDiscoveryBranches(lat: lat, lng: lng),
-      ApiService.getBranchQr(branchId),
-      ApiService.getWaitlistOffers(),
-      ApiService.getUpcomingAppointments(),
-    ]);
-    final liveShop = results[0] as LiveShopStatus?;
-    final loyaltyList = results[1] as List<LoyaltySummary>;
-    final membership = results[2] as CustomerMembershipSummary?;
-    final reviewable = results[3] as List<AppointmentSummary>;
-    final discovery = results[4] as List<DiscoveryBranch>;
-    final qrBranch = results[5] as DiscoveryBranch?;
-    final waitlistOffers = results[6] as List<WaitlistOffer>;
-    final upcoming = results[7] as List<AppointmentSummary>;
-
-    if (!mounted) return;
-
-    if (liveShop == null) {
-      setState(() {
-        _loading = false;
-        _error = 'Cannot reach backend. Run: make up && make boot-backend';
-      });
+  /// Fires the "your turn" alert once when the customer is called (NOTIFIED) or reaches #1.
+  void _maybeAlertYourTurn() {
+    final item = _myQueueItem;
+    if (item == null) {
+      _turnAlertKey = null;
       return;
     }
-
-    final phone = customerPhone(session, profileState);
-    final myItem = _resolveQueueItem(liveShop.queue, phone, _myQueueItem);
-
-    double? rebookRating;
-    final rebookSource = reviewable.isNotEmpty ? reviewable.first : (upcoming.isNotEmpty ? upcoming.first : null);
-    HaircutHistoryItem? lastCut;
-    if (session?.customerId != null) {
-      lastCut = await CustomerApi.getLastCut(session!.customerId!);
+    final position = _myQueuePosition();
+    final String? key;
+    if (item.status == 'NOTIFIED') {
+      key = '${item.id}:NOTIFIED';
+    } else if (position == 1) {
+      key = '${item.id}:POS1';
+    } else {
+      key = null;
     }
-
-    if (rebookSource?.barberId != null) {
-      final catalog = await ApiService.getBookingCatalog(branchId);
-      if (catalog != null) {
-        for (final barber in catalog.barbers) {
-          if (barber.id == rebookSource!.barberId) {
-            rebookRating = barber.rating;
-            break;
-          }
-        }
-      }
-    } else if (lastCut?.barberId != null) {
-      final catalog = await ApiService.getBookingCatalog(branchId);
-      if (catalog != null) {
-        for (final barber in catalog.barbers) {
-          if (barber.id == lastCut!.barberId) {
-            rebookRating = barber.rating;
-            break;
-          }
-        }
-      }
-    }
-
-    setState(() {
-      _liveShop = liveShop;
-      _myQueueItem = myItem;
-      _loyaltyAccounts = loyaltyList;
-      _loyalty = loyaltyList.isNotEmpty
-          ? loyaltyList.reduce((a, b) => a.pointsBalance >= b.pointsBalance ? a : b)
-          : null;
-      _membership = membership;
-      _reviewableAppointments = reviewable;
-      _discoveryBranches = discovery;
-      _qrBranch = qrBranch;
-      _waitlistOffers = waitlistOffers.where((o) => o.status == 'OFFERED').toList();
-      _upcomingAppointments = upcoming;
-      _rebookBarberRating = rebookRating;
-      _lastCut = lastCut;
-      _loading = false;
-      _error = null;
-    });
-  }
-
-  Future<void> _acceptWaitlistOffer(WaitlistOffer offer) async {
-    setState(() => _loading = true);
-    var confirmation = await ApiService.acceptWaitlistOffer(offer.waitlistEntryId);
-    if (!mounted) return;
-
-    if (confirmation == null) {
-      setState(() => _loading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not accept waitlist offer. It may have expired.')),
-      );
+    if (key == null) {
+      // Back in the line (e.g. someone with priority joined) — allow a fresh alert later.
+      if (_turnAlertKey?.endsWith(':POS1') ?? false) _turnAlertKey = null;
       return;
     }
-
-    if (confirmation.needsDepositPayment) {
-      final session = context.read<AuthState>().session;
-      final paid = await DepositPaymentService.payDepositAndPoll(
-        appointmentId: confirmation.appointmentId,
-        customerEmail: session?.email ?? 'customer@kemekem.et',
-      );
-      if (paid != null) confirmation = paid;
-    }
-
-    if (!mounted) return;
-    setState(() => _loading = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          confirmation.depositPaid || !confirmation.needsDepositPayment
-              ? 'Booked ${confirmation.serviceName} · ${DateFormat('EEE HH:mm').format(confirmation.startTime)}'
-              : 'Slot reserved — complete deposit in Chapa to confirm',
-        ),
-      ),
-    );
-    _loadData(silent: true);
-  }
-
-  Future<void> _declineWaitlistOffer(WaitlistOffer offer) async {
-    final ok = await ApiService.declineWaitlistOffer(offer.waitlistEntryId);
-    if (!mounted) return;
-    if (ok) {
-      setState(() => _waitlistOffers.removeWhere((o) => o.waitlistEntryId == offer.waitlistEntryId));
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Offer declined')),
-      );
-    }
-  }
-
-  Future<void> _renewMembership() async {
-    final renewed = await ApiService.renewMembership();
-    if (!mounted) return;
-    if (renewed == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not renew membership')),
-      );
-      return;
-    }
-    setState(() => _membership = renewed);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Renewed ${renewed.planName}')),
-    );
-  }
-
-  Future<void> _showMembershipPlans() async {
-    final plans = await ApiService.getMembershipPlans();
-    if (!mounted) return;
-
-    if (plans.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No membership plans available')),
-      );
-      return;
-    }
-
-    await showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Membership Plans',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Subscribe to unlock monthly cuts and product discounts',
-              style: TextStyle(color: Colors.grey, fontSize: 12),
-            ),
-            const SizedBox(height: 16),
-            ...plans.map((plan) => Card(
-                  color: Colors.black54,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: ListTile(
-                    title: Text(plan.name, style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
-                    subtitle: Text(
-                      '${plan.haircutsAllowed} haircuts • ${plan.beardTrimsAllowed} beard trims • ${plan.productDiscountPct.toStringAsFixed(0)}% product discount',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                    trailing: Text(
-                      '${plan.monthlyPriceEtb.toStringAsFixed(0)} ETB/mo',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                    onTap: () async {
-                      Navigator.pop(ctx);
-                      final subscribed = await ApiService.subscribeMembership(plan.id);
-                      if (!mounted) return;
-                      if (subscribed == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Could not subscribe')),
-                        );
-                        return;
-                      }
-                      setState(() => _membership = subscribed);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Subscribed to ${subscribed.planName}')),
-                      );
-                    },
-                  ),
-                )),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _openReview(AppointmentSummary appointment) async {
-    final submitted = await showReviewSheet(context, appointment);
-    if (submitted == true) {
-      _loadData(silent: true);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Thanks for your review!')),
-        );
-      }
-    }
+    if (_turnAlertKey == key || _turnDialogOpen) return;
+    _turnAlertKey = key;
+    _turnDialogOpen = true;
+    showYourTurnDialog(context, queueNumber: item.queueNumber, branchName: _liveShop?.branchName)
+        .whenComplete(() => _turnDialogOpen = false);
   }
 
   Future<void> _joinQueue() async {
@@ -372,26 +200,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       setState(() => _myQueueItem = existing);
       showKemekemToast(
         context,
-        title: 'Already In Queue',
+        title: 'Already in queue',
         message: 'You are currently in the live queue as #${existing.queueNumber}.',
-        isError: false,
       );
       return;
     }
 
-    final result = await ApiService.joinQueue(
-      branchId,
-      customerDisplayName(session, profileState),
-      phone,
-    );
-
+    final result = await ApiService.joinQueue(branchId, customerDisplayName(session, profileState), phone);
     if (!mounted) return;
 
     if (!result.isSuccess || result.data == null) {
       showKemekemToast(
         context,
-        title: 'Queue Unavailable',
-        message: result.error ?? 'Could not join the walk-in queue. Please try again.',
+        title: 'Queue unavailable',
+        message: result.isNetworkError ? UserMessages.cannotConnect : UserMessages.friendly(result.error),
         isError: true,
       );
       return;
@@ -401,11 +223,25 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     setState(() => _myQueueItem = item);
     showKemekemToast(
       context,
-      title: 'Queue Confirmed',
+      title: 'Queue confirmed',
       message: 'Joined live queue as #${item.queueNumber} • Est. wait: ${item.estimatedWaitMinutes} min',
-      isError: false,
     );
     _loadData(silent: true);
+  }
+
+  Future<void> _confirmLeaveQueue() async {
+    final item = _myQueueItem;
+    if (item == null) return;
+    final confirmed = await showKConfirmDialog(
+      context,
+      title: 'Leave the queue?',
+      message: "You'll lose your place (#${item.queueNumber}). You can join again later, but you'll start at the back.",
+      confirmLabel: 'Leave queue',
+      cancelLabel: 'Stay',
+      destructive: true,
+      icon: Icons.exit_to_app_rounded,
+    );
+    if (confirmed && mounted) await _leaveQueue();
   }
 
   Future<void> _leaveQueue() async {
@@ -415,340 +251,289 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     if (!mounted) return;
 
     if (result.isSuccess) {
-      setState(() => _myQueueItem = null);
-      showKemekemToast(
-        context,
-        title: 'Left Queue',
-        message: 'You have been removed from the walk-in queue.',
-        isError: false,
-      );
+      setState(() {
+        _myQueueItem = null;
+        _turnAlertKey = null;
+      });
+      showKemekemToast(context, title: 'Left queue', message: 'You have been removed from the walk-in queue.');
       _loadData(silent: true);
     } else {
       showKemekemToast(
         context,
-        title: 'Action Failed',
-        message: result.error ?? 'Could not leave the queue.',
+        title: "Couldn't leave the queue",
+        message: result.isNetworkError ? UserMessages.cannotConnect : UserMessages.friendly(result.error),
         isError: true,
       );
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Loading
 
-  void _showManualPaymentModal() {
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      backgroundColor: const Color(0xFF1E1E1E),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-          left: 20,
-          right: 20,
-          top: 20,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                Icon(Icons.receipt_long_rounded, color: Colors.amber, size: 28),
-                SizedBox(width: 8),
-                Text(
-                  'Submit Payment Receipt',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Transferred via Telebirr or CBE Birr? Enter your transaction reference (TxRef) below for cashier validation.',
-              style: TextStyle(color: Colors.grey, fontSize: 13),
-            ),
-            const SizedBox(height: 16),
-            StatefulBuilder(
-              builder: (ctx, setModalState) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DropdownButtonFormField<String>(
-                      initialValue: _manualPaymentMethod,
-                      dropdownColor: Colors.grey.shade900,
-                      decoration: const InputDecoration(labelText: 'Payment method'),
-                      items: const [
-                        DropdownMenuItem(value: 'TELEBIRR', child: Text('Telebirr')),
-                        DropdownMenuItem(value: 'CBE_BIRR', child: Text('CBE Birr')),
-                      ],
-                      onChanged: (v) => setModalState(() => _manualPaymentMethod = v ?? 'TELEBIRR'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _txRefController,
-                      style: const TextStyle(color: Colors.white),
-                      decoration: InputDecoration(
-                        labelText: 'Transaction reference (TxRef)',
-                        labelStyle: const TextStyle(color: Colors.amber),
-                        filled: true,
-                        fillColor: Colors.black26,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.amber,
-                        foregroundColor: Colors.black,
-                        minimumSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: () async {
-                        final txRef = _txRefController.text.trim();
-                        if (txRef.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Enter your transaction reference')),
-                          );
-                          return;
-                        }
-
-                        if (!requireCustomerPhone(context, action: 'submit a payment')) return;
-
-                        final session = context.read<AuthState>().session;
-                        final profileState = context.read<CustomerProfileState>();
-                        final id = customerId(session, profileState);
-                        final phone = customerPhone(session, profileState);
-
-                        Navigator.pop(context);
-                        final appt = _upcomingAppointments.isNotEmpty
-                            ? _upcomingAppointments.first
-                            : (_reviewableAppointments.isNotEmpty ? _reviewableAppointments.first : null);
-                        final result = await ApiService.submitManualPayment(
-                          appointmentId: appt?.id,
-                          customerId: id,
-                          senderName: customerDisplayName(session, profileState),
-                          senderPhone: phone,
-                          paymentMethod: _manualPaymentMethod,
-                          transactionReference: txRef,
-                          amountEtb: appt?.servicePriceEtb ?? 500,
-                        );
-                        if (!mounted) return;
-                        if (result.isSuccess) {
-                          _showTransactionQrDialog(
-                            txRef,
-                            appt?.servicePriceEtb ?? 500,
-                            customerDisplayName(session, profileState),
-                          );
-                          _loadData(silent: true);
-                        } else {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(result.error ?? 'Failed to submit payment')),
-                          );
-                        }
-                      },
-                      icon: const Icon(Icons.send),
-                      label: const Text('Submit Payment Receipt'),
-                    ),
-                  ],
-                );
-
-              },
-            ),
-          ],
-        ),
-      ),
-    );
+  /// Device position when location permission was already granted; null otherwise
+  /// (we never prompt from the home screen — the map does that).
+  static Future<({double lat, double lng})?> _deviceLocation() async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission != LocationPermission.whileInUse && permission != LocationPermission.always) return null;
+      if (!await Geolocator.isLocationServiceEnabled()) return null;
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.medium),
+      ).timeout(const Duration(seconds: 6));
+      return (lat: pos.latitude, lng: pos.longitude);
+    } catch (_) {
+      return null;
+    }
   }
 
-  void _showTransactionQrDialog(String txRef, double amount, String senderName) {
-    final qrData = 'kemekem://verify-payment?txRef=$txRef&amount=$amount&senderName=${Uri.encodeComponent(senderName)}';
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF141414),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: KemekemColors.goldBright.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: KemekemColors.goldBright),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.qr_code_scanner_rounded, color: KemekemColors.goldBright, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'SHOW THIS SCREEN TO YOUR BARBER',
-                    style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Your payment receipt is ready',
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 4),
-            const Text(
-              'Show this QR receipt to your barber so they can verify and confirm your service in 1 tap.',
-              style: TextStyle(color: KemekemColors.textMuted, fontSize: 13),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 16)],
-              ),
-              child: QrImageView(
-                data: qrData,
-                version: QrVersions.auto,
-                size: 210,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Transaction Reference (TxRef)', style: TextStyle(color: KemekemColors.textMuted, fontSize: 11)),
-                        Text(txRef, style: const TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 14)),
-                        Text('$senderName • ${amount.toStringAsFixed(0)} ETB', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.copy_rounded, color: KemekemColors.goldBright),
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: txRef));
-                      showKemekemToast(ctx, title: 'Copied', message: 'TxRef copied to clipboard');
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: KemekemColors.goldBright,
-                foregroundColor: Colors.black,
-                minimumSize: const Size.fromHeight(48),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Done', style: TextStyle(fontWeight: FontWeight.bold)),
-            ),
-          ],
-        ),
-      ),
-    );
+  Future<void> _loadData({bool silent = false}) async {
+    final branchState = context.read<AppBranchState>();
+    if (!branchState.hasBranch) {
+      if (_loading) setState(() => _loading = false);
+      return;
+    }
+    final branchId = branchState.selectedBranchId;
+    final requestId = ++_loadRequestId;
+
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+
+    final profileState = context.read<CustomerProfileState>();
+    final session = context.read<AuthState>().session;
+    final customerId = session?.customerId;
+    if (customerId != null && customerId.isNotEmpty) {
+      await profileState.loadForSession(session);
+    }
+
+    final results = await Future.wait<dynamic>([
+      ApiService.getLiveShopStatus(branchId),
+      ApiService.getMyLoyalty(),
+      ApiService.getMyMembership(),
+      ApiService.getReviewableAppointments(),
+      ApiService.getBranchQr(branchId),
+      ApiService.getWaitlistOffers(),
+      ApiService.getUpcomingAppointments(),
+      ApiService.getMyPayments(),
+      _deviceLocation(),
+      if (customerId != null && customerId.isNotEmpty) CustomerApi.getLastCut(customerId) else Future.value(null),
+    ]);
+    if (!mounted || requestId != _loadRequestId) return;
+
+    final liveShop = results[0] as LiveShopStatus?;
+    final loyaltyList = results[1] as List<LoyaltySummary>;
+    final membership = results[2] as CustomerMembershipSummary?;
+    final reviewable = results[3] as List<AppointmentSummary>;
+    final qrBranch = results[4] as DiscoveryBranch?;
+    final waitlistOffers = results[5] as List<WaitlistOffer>;
+    final upcoming = results[6] as List<AppointmentSummary>;
+    final payments = results[7] as ApiResult<List<ManualPaymentSubmission>>;
+    final device = results[8] as ({double lat, double lng})?;
+    final lastCut = results[9] as HaircutHistoryItem?;
+
+    if (liveShop == null) {
+      if (silent && _liveShop != null) {
+        // Background refresh failed — keep showing the last good data.
+        return;
+      }
+      setState(() {
+        _loading = false;
+        _error = UserMessages.cannotConnect;
+      });
+      return;
+    }
+
+    final phone = customerPhone(session, profileState);
+    final myItem = _resolveQueueItem(liveShop.queue, phone, _myQueueItem);
+
+    setState(() {
+      _liveShop = liveShop;
+      _myQueueItem = myItem;
+      _loyaltyAccounts = loyaltyList;
+      _loyalty =
+          loyaltyList.isNotEmpty ? loyaltyList.reduce((a, b) => a.pointsBalance >= b.pointsBalance ? a : b) : null;
+      _membership = membership;
+      _reviewableAppointments = reviewable;
+      _qrBranch = qrBranch;
+      _waitlistOffers = waitlistOffers.where((o) => o.status == 'OFFERED').toList();
+      _upcomingAppointments = upcoming;
+      if (payments.isSuccess) _recentPayments = payments.data ?? const [];
+      _lastCut = lastCut;
+      _loading = false;
+      _error = null;
+    });
+    _maybeAlertYourTurn();
+
+    // Secondary data: nearby shops (device location, else branch coordinates) and the
+    // rebook barber rating. Each patches its own field so the first paint is not delayed.
+    final lat = device?.lat ?? qrBranch?.latitude ?? 9.0100;
+    final lng = device?.lng ?? qrBranch?.longitude ?? 38.7600;
+    ApiService.getDiscoveryBranches(lat: lat, lng: lng).then((discovery) {
+      if (!mounted || requestId != _loadRequestId) return;
+      setState(() => _discoveryBranches = discovery);
+    });
+
+    final rebookSource = reviewable.isNotEmpty ? reviewable.first : (upcoming.isNotEmpty ? upcoming.first : null);
+    final rebookBarberId = rebookSource?.barberId ?? lastCut?.barberId;
+    if (rebookBarberId != null && rebookBarberId.isNotEmpty) {
+      ApiService.getBookingCatalog(branchId).then((catalog) {
+        if (!mounted || requestId != _loadRequestId || catalog == null) return;
+        for (final barber in catalog.barbers) {
+          if (barber.id == rebookBarberId) {
+            setState(() => _rebookBarberRating = barber.rating);
+            return;
+          }
+        }
+      });
+    }
   }
 
+  // ---------------------------------------------------------------------------
+  // Waitlist / membership / reviews
 
-  Future<void> _showNotifications() async {
-    final logs = await ApiService.getMyNotifications();
+  Future<void> _acceptWaitlistOffer(WaitlistOffer offer) async {
+    setState(() => _loading = true);
+    var confirmation = await ApiService.acceptWaitlistOffer(offer.waitlistEntryId);
     if (!mounted) return;
 
-    showModalBottomSheet(
+    if (confirmation == null) {
+      setState(() => _loading = false);
+      showKemekemToast(
+        context,
+        title: 'Offer unavailable',
+        message: "Couldn't accept this waitlist offer. It may have expired.",
+        isError: true,
+      );
+      return;
+    }
+    setState(() => _loading = false);
+
+    if (confirmation.needsDepositPayment) {
+      final session = context.read<AuthState>().session;
+      final result = await runDepositCheckout(
+        context,
+        appointmentId: confirmation.appointmentId,
+        customerEmail: session?.email ?? '',
+      );
+      if (!mounted) return;
+      if (result?.status != null) confirmation = result!.status!;
+    }
+
+    final locale = Localizations.localeOf(context).toString();
+    final settled = confirmation.depositPaid || !confirmation.needsDepositPayment;
+    showKemekemToast(
+      context,
+      title: settled ? 'Booked' : 'Slot reserved',
+      message: settled
+          ? '${confirmation.serviceName} · ${DateFormat('EEE HH:mm', locale).format(confirmation.startTime)}'
+          : 'Complete the deposit from your bookings to confirm.',
+    );
+    _loadData(silent: true);
+  }
+
+  Future<void> _declineWaitlistOffer(WaitlistOffer offer) async {
+    final ok = await ApiService.declineWaitlistOffer(offer.waitlistEntryId);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _waitlistOffers.removeWhere((o) => o.waitlistEntryId == offer.waitlistEntryId));
+      showKemekemToast(context, message: 'Offer declined');
+    } else {
+      showKemekemToast(context, message: UserMessages.genericFailure, isError: true);
+    }
+  }
+
+  Future<void> _renewMembership() async {
+    final renewed = await ApiService.renewMembership();
+    if (!mounted) return;
+    if (renewed == null) {
+      showKemekemToast(context, title: "Couldn't renew", message: UserMessages.genericFailure, isError: true);
+      return;
+    }
+    setState(() => _membership = renewed);
+    showKemekemToast(context, title: 'Renewed', message: renewed.planName);
+  }
+
+  Future<void> _showMembershipPlans() async {
+    final plans = await ApiService.getMembershipPlans();
+    if (!mounted) return;
+
+    if (plans.isEmpty) {
+      showKemekemToast(context, message: 'No membership plans available right now');
+      return;
+    }
+
+    await showModalBottomSheet(
       context: context,
-      isScrollControlled: true,
       backgroundColor: KemekemColors.surfaceElevated,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(KemekemRadii.xl))),
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.55,
-        maxChildSize: 0.9,
-        minChildSize: 0.35,
-        builder: (_, controller) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 12),
-            Center(
-              child: Container(width: 40, height: 4, decoration: BoxDecoration(color: KemekemColors.border, borderRadius: BorderRadius.circular(2))),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: Text('Notifications', style: kemekemDisplay(context, size: 22)),
-            ),
-            Expanded(
-              child: logs.isEmpty
-                  ? Center(child: Text('No messages yet', style: kemekemLabel()))
-                  : ListView.builder(
-                      controller: controller,
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      itemCount: logs.length,
-                      itemBuilder: (_, i) {
-                        final log = logs[i];
-                        return KBentoTile(
-                          padding: const EdgeInsets.all(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(log.messageType, style: const TextStyle(fontWeight: FontWeight.w700, color: KemekemColors.goldBright)),
-                              Text(log.recipientPhone, style: const TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
-                              const SizedBox(height: 8),
-                              Text(log.payload, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
-                            ],
-                          ),
-                        );
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Membership plans', style: kemekemDisplay(context, size: 20)),
+              const SizedBox(height: 4),
+              Text(
+                'Subscribe to unlock monthly cuts and product discounts',
+                style: TextStyle(color: KemekemColors.textSecondary, fontSize: 12),
+              ),
+              const SizedBox(height: 16),
+              ...plans.map((plan) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: KBentoTile(
+                      padding: const EdgeInsets.all(14),
+                      onTap: () async {
+                        Navigator.pop(ctx);
+                        final subscribed = await ApiService.subscribeMembership(plan.id);
+                        if (!mounted) return;
+                        if (subscribed == null) {
+                          showKemekemToast(context,
+                              title: "Couldn't subscribe", message: UserMessages.genericFailure, isError: true);
+                          return;
+                        }
+                        setState(() => _membership = subscribed);
+                        showKemekemToast(context, title: 'Subscribed', message: subscribed.planName);
                       },
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(plan.name,
+                                    style:
+                                        TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold)),
+                                Text(
+                                  '${plan.haircutsAllowed} haircuts • ${plan.beardTrimsAllowed} beard trims • ${plan.productDiscountPct.toStringAsFixed(0)}% off products',
+                                  style: TextStyle(color: KemekemColors.textSecondary, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Text('${formatEtb(plan.monthlyPriceEtb)}/mo',
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                        ],
+                      ),
                     ),
-            ),
-          ],
+                  )),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Future<void> _cancelAppointment(AppointmentSummary appointment) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Cancel booking?'),
-        content: Text(
-          '${appointment.serviceName} with ${appointment.barberName ?? 'your barber'} on ${appointment.startTime != null ? DateFormat('EEE, MMM d • HH:mm').format(appointment.startTime!) : 'scheduled time'}',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: KemekemColors.error),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Cancel booking'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !mounted) return;
-
-    final result = await ApiService.cancelBooking(appointment.id);
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(result.isSuccess ? 'Booking cancelled' : (result.error ?? 'Could not cancel booking'))),
-    );
-    if (result.isSuccess) {
-      await CustomerApi.cancelWaitlistForAppointment(appointment.id);
+  Future<void> _openReview(AppointmentSummary appointment) async {
+    final submitted = await showReviewSheet(context, appointment);
+    if (submitted == true) {
       _loadData(silent: true);
+      if (mounted) showKemekemToast(context, message: 'Thanks for your review!');
     }
   }
 
@@ -759,7 +544,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return showModalBottomSheet<LoyaltySummary>(
       context: context,
       backgroundColor: KemekemColors.surfaceElevated,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(KemekemRadii.xl))),
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -789,188 +574,154 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
     const minPoints = 100;
     if (account.pointsBalance < minPoints) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Need at least $minPoints points with ${account.barberName}')),
-      );
+      showKemekemToast(context, message: 'You need at least $minPoints points with ${account.barberName} to redeem.');
       return;
     }
-
     if (account.barberId.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Loyalty account is missing barber information')),
-      );
+      showKemekemToast(context, message: 'This loyalty account is missing barber information.', isError: true);
       return;
     }
 
     final result = await ApiService.redeemLoyalty(barberId: account.barberId, pointsToRedeem: minPoints);
     if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          result.isSuccess
-              ? 'Redeemed ${result.data!.pointsRedeemed} pts · ${result.data!.discountEtb.toStringAsFixed(0)} ETB off'
-              : (result.error ?? 'Could not redeem points'),
-        ),
-      ),
-    );
-    if (result.isSuccess) _loadData(silent: true);
+    if (result.isSuccess && result.data != null) {
+      showKemekemToast(
+        context,
+        title: 'Points redeemed',
+        message: '${result.data!.pointsRedeemed} pts · ${formatEtb(result.data!.discountEtb)} off your next cut',
+      );
+      _loadData(silent: true);
+    } else {
+      showKemekemToast(
+        context,
+        title: "Couldn't redeem",
+        message: result.isNetworkError ? UserMessages.cannotConnect : UserMessages.friendly(result.error),
+        isError: true,
+      );
+    }
   }
 
-  void _showHaircutPassport() async {
-    final session = context.read<AuthState>().session;
-    final profileState = context.read<CustomerProfileState>();
-    final id = customerId(session, profileState);
-    if (id.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Customer profile not linked to this account')),
-      );
+  // ---------------------------------------------------------------------------
+  // Payments
+
+  List<AppointmentSummary> get _payableAppointments =>
+      payableAppointments([..._upcomingAppointments, ..._reviewableAppointments]);
+
+  Future<void> _openManualPayment({AppointmentSummary? preselected}) async {
+    final submission = await showManualPaymentSheet(
+      context,
+      candidates: _payableAppointments,
+      preselected: preselected,
+    );
+    if (submission == null || !mounted) return;
+    _loadData(silent: true);
+    await showPaymentReferenceReceipt(context, submission: submission, onViewPayments: _openPayments);
+  }
+
+  Future<void> _openPayments() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => CustomerPaymentsScreen(onSubmitNew: () => _openManualPayment())),
+    );
+    if (mounted) _loadData(silent: true);
+  }
+
+  Future<void> _payDepositForAppointment(AppointmentSummary appt) async {
+    final email = context.read<AuthState>().session?.email ?? '';
+    if (email.isEmpty) {
+      showKemekemToast(context, message: 'Sign in with your email to pay the deposit.', isError: true);
       return;
     }
-    final passport = await ApiService.getCustomerPassport(id);
-    final history = await ApiService.getHaircutHistory(id);
+
+    final result = await runDepositCheckout(context, appointmentId: appt.id, customerEmail: email);
+    if (!mounted || result == null) return;
+
+    switch (result.outcome) {
+      case DepositOutcome.paid:
+        showKemekemToast(context, title: 'Deposit confirmed', message: 'Your booking is active.');
+        _loadData(silent: true);
+        break;
+      case DepositOutcome.pending:
+        showKemekemToast(context,
+            title: 'Payment pending', message: "We'll update your booking as soon as the deposit lands.");
+        _loadData(silent: true);
+        break;
+      case DepositOutcome.cancelled:
+        showKemekemToast(context,
+            message: 'Your slot is still reserved. Pay the deposit from your bookings when ready.');
+        break;
+      case DepositOutcome.failed:
+        showKemekemToast(
+          context,
+          title: 'Chapa unavailable',
+          message: 'Paid by Telebirr or CBE Birr instead? Submit the reference and the cashier will verify it.',
+        );
+        _openManualPayment(preselected: appt);
+        break;
+    }
+  }
+
+  Future<void> _showPaymentStatus(AppointmentSummary appt) async {
+    final status = await ApiService.getBookingStatus(appt.id);
     if (!mounted) return;
+    if (status == null) {
+      showKemekemToast(context, message: UserMessages.cannotConnect, isError: true);
+      return;
+    }
 
     showModalBottomSheet(
       context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => DraggableScrollableSheet(
-        expand: false,
-        initialChildSize: 0.7,
-        maxChildSize: 0.95,
-        minChildSize: 0.3,
-        builder: (_, scrollController) => Container(
-          padding: const EdgeInsets.all(20),
+      backgroundColor: KemekemColors.surfaceElevated,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(KemekemRadii.xl))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(appt.serviceName, style: kemekemDisplay(context, size: 20)),
+              const SizedBox(height: 8),
               Row(
                 children: [
-                  const Expanded(child: Text('YOUR HAIRCUT PASSPORT', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18))),
-                  TextButton.icon(
-                    onPressed: () async {
-                      final picked = await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
-                      if (picked == null || picked.files.single.bytes == null) return;
-                      final url = await CustomerApi.uploadCustomerHaircutPhoto(
-                        customerId: id,
-                        fileBytes: picked.files.single.bytes!,
-                        fileName: picked.files.single.name,
-                      );
-                      if (ctx.mounted) {
-                        ScaffoldMessenger.of(ctx).showSnackBar(
-                          SnackBar(content: Text(url != null ? 'Photo added to passport' : 'Upload failed')),
-                        );
-                      }
+                  KBadge(
+                      label: _statusLabel(status.status),
+                      color: status.depositPaid ? KemekemColors.success : KemekemColors.goldBright),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Deposit ${status.depositPaid ? 'paid' : 'due'} · ${formatEtb(status.depositEtb)}',
+                    style: TextStyle(color: KemekemColors.textSecondary),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              if (status.needsDepositPayment)
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                        backgroundColor: KemekemColors.goldBright, foregroundColor: Colors.black),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _payDepositForAppointment(appt);
                     },
-                    icon: const Icon(Icons.add_a_photo, size: 18),
-                    label: const Text('Add photo'),
+                    child: const Text('Pay deposit', style: TextStyle(fontWeight: FontWeight.w700)),
                   ),
-                ],
-              ),
-              if (passport != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  [
-                    if (passport.faceShape != null) 'Face: ${passport.faceShape}',
-                    if (passport.hairType != null) 'Hair: ${passport.hairType}',
-                    if (passport.preferredStyle != null) 'Prefers: ${passport.preferredStyle}',
-                    if (passport.maintenanceLevel != null) 'Maintain: ${passport.maintenanceLevel}',
-                  ].where((s) => s.isNotEmpty).join(' · '),
-                  style: const TextStyle(color: Colors.grey, fontSize: 12),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _loadData();
+                    },
+                    child: const Text('Refresh bookings'),
+                  ),
                 ),
-                if (passport.recommendations.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  const Text('AI style matches', style: TextStyle(fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 72,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: passport.recommendations.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 8),
-                      itemBuilder: (_, i) {
-                        final r = passport.recommendations[i];
-                        return Container(
-                          width: 180,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: KemekemColors.goldBright.withValues(alpha: 0.4)),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${r.styleName} · ${r.matchPercentage}%',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                              Text(r.reasons.isNotEmpty ? r.reasons.first : r.description,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ],
-              const Divider(),
-              Expanded(
-                child: history.isEmpty
-                    ? const Center(child: Text('No haircut history yet.'))
-                    : ListView.builder(
-                        controller: scrollController,
-                        itemCount: history.length,
-                        itemBuilder: (_, index) {
-                          final h = history[index];
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 12),
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(h.serviceName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  Text(
-                                    'Sides: ${h.guardSides} • Neckline: ${h.neckline}${h.beardNotes.isNotEmpty ? ' • ${h.beardNotes}' : ''}',
-                                    style: const TextStyle(color: Colors.grey, fontSize: 12),
-                                  ),
-                                  if (h.photoUrls.isNotEmpty) ...[
-                                    const SizedBox(height: 8),
-                                    SizedBox(
-                                      height: 80,
-                                      child: ListView.separated(
-                                        scrollDirection: Axis.horizontal,
-                                        itemCount: h.photoUrls.length,
-                                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                                        itemBuilder: (_, i) => ClipRRect(
-                                          borderRadius: BorderRadius.circular(8),
-                                          child: Image.network(
-                                            h.photoUrls[i],
-                                            width: 80,
-                                            height: 80,
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, __, ___) => Container(
-                                              width: 80,
-                                              height: 80,
-                                              color: Colors.black26,
-                                              child: const Icon(Icons.broken_image, color: Colors.grey),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
             ],
           ),
         ),
@@ -978,13 +729,66 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     );
   }
 
-  int? _myQueuePosition() {
-    if (_myQueueItem == null || _liveShop == null) return null;
-    final waiting = _liveShop!.queue
-        .where((q) => q.status == 'WAITING' || q.status == 'NOTIFIED')
-        .toList();
-    final idx = waiting.indexWhere((q) => q.id == _myQueueItem!.id);
-    return idx >= 0 ? idx + 1 : null;
+  static String _statusLabel(String status) {
+    switch (status) {
+      case 'PENDING_PAYMENT':
+        return 'AWAITING DEPOSIT';
+      case 'BOOKED':
+        return 'CONFIRMED';
+      default:
+        return status.replaceAll('_', ' ');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bookings / navigation
+
+  Future<void> _cancelAppointment(AppointmentSummary appointment) async {
+    final locale = Localizations.localeOf(context).toString();
+    final when = appointment.startTime != null
+        ? DateFormat('EEE, MMM d • HH:mm', locale).format(appointment.startTime!)
+        : 'the scheduled time';
+    final confirmed = await showKConfirmDialog(
+      context,
+      title: 'Cancel booking?',
+      message: '${appointment.serviceName} with ${appointment.barberName ?? 'your barber'} on $when will be released.',
+      confirmLabel: 'Cancel booking',
+      cancelLabel: 'Keep',
+      destructive: true,
+      icon: Icons.event_busy_rounded,
+    );
+    if (!confirmed || !mounted) return;
+
+    final result = await ApiService.cancelBooking(appointment.id);
+    if (!mounted) return;
+
+    if (result.isSuccess) {
+      showKemekemToast(context, title: 'Booking cancelled', message: 'Your slot has been released.');
+      await CustomerApi.cancelWaitlistForAppointment(appointment.id);
+      _loadData(silent: true);
+    } else {
+      showKemekemToast(
+        context,
+        title: "Couldn't cancel",
+        message: result.isNetworkError ? UserMessages.cannotConnect : UserMessages.friendly(result.error),
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _openAppointments() async {
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerAppointmentsScreen(
+          initial: _upcomingAppointments,
+          onPayDeposit: _payDepositForAppointment,
+          onPaymentStatus: _showPaymentStatus,
+          onSubmitReference: (appt) => _openManualPayment(preselected: appt),
+        ),
+      ),
+    );
+    if (mounted) _loadData(silent: changed != true);
   }
 
   BookingPrefill? _rebookPrefill() {
@@ -1013,101 +817,273 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     if (mounted) _loadData();
   }
 
-  Future<void> _payDepositForAppointment(AppointmentSummary appt) async {
-    final email = context.read<AuthState>().session?.email ?? '';
-    if (email.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sign in with email to pay deposit')),
-      );
+  void _openPassport() {
+    final session = context.read<AuthState>().session;
+    final profileState = context.read<CustomerProfileState>();
+    final id = customerId(session, profileState);
+    if (id.isEmpty) {
+      showKemekemToast(context, message: 'Your account is not linked to a customer profile yet.', isError: true);
       return;
     }
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Opening payment…')),
-    );
-
-    final status = await DepositPaymentService.payDepositAndPoll(
-      appointmentId: appt.id,
-      customerEmail: email,
-    );
-
-    if (!mounted) return;
-    if (status == null) {
-      _showManualPaymentModal();
-      return;
-    }
-
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          status.depositPaid || status.status == 'BOOKED'
-              ? 'Deposit confirmed — booking is active'
-              : 'Payment pending — tap Check status to refresh',
-        ),
-      ),
-    );
-    _loadData();
-  }
-
-  Future<void> _showPaymentStatus(AppointmentSummary appt) async {
-    final status = await ApiService.getBookingStatus(appt.id);
-    if (!mounted) return;
-    if (status == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not load payment status')),
-      );
-      return;
-    }
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF1E1E1E),
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(appt.serviceName, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(height: 8),
-            Text('Status: ${status.status}', style: const TextStyle(color: Colors.amber)),
-            Text('Deposit: ${status.depositPaid ? 'Paid' : 'Due'} (${status.depositEtb.toStringAsFixed(0)} ETB)', style: const TextStyle(color: Colors.white70)),
-            const SizedBox(height: 16),
-            if (status.needsDepositPayment)
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black),
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _payDepositForAppointment(appt);
-                  },
-                  child: const Text('Pay deposit'),
-                ),
-              )
-            else
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () {
-                    Navigator.pop(ctx);
-                    _loadData();
-                  },
-                  child: const Text('Refresh bookings'),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
+    showHaircutPassportSheet(context, customerId: id);
   }
 
   void _openBranchReviews(DiscoveryBranch branch) {
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => BranchReviewsScreen(branchId: branch.id, branchName: branch.name)),
+    );
+  }
+
+  void _openDiscovery(int tab) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => DiscoveryHubScreen(initialTab: tab)));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Build
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final branchState = context.watch<AppBranchState>();
+    final session = context.watch<AuthState>().session;
+    final profileState = context.watch<CustomerProfileState>();
+
+    if (!branchState.hasBranch) {
+      return Scaffold(
+        backgroundColor: KemekemColors.bg,
+        body: branchState.loading ? const _HomeSkeleton() : _NoBranchPrompt(branchState: branchState),
+      );
+    }
+
+    final Widget body;
+    if (_loading) {
+      body = const _HomeSkeleton();
+    } else if (_error != null) {
+      body = Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: KEmptyState(
+            icon: Icons.cloud_off_rounded,
+            title: "Couldn't load your home screen",
+            description: _error,
+            actionLabel: 'Retry',
+            onAction: _loadData,
+          ),
+        ),
+      );
+    } else {
+      body = _buildLoaded(l10n, branchState, session, profileState);
+    }
+
+    return Scaffold(
+      backgroundColor: KemekemColors.bg,
+      extendBody: true,
+      floatingActionButton: _error == null && !_loading
+          ? FloatingActionButton.extended(
+              onPressed: _openBooking,
+              backgroundColor: KemekemColors.goldBright,
+              foregroundColor: Colors.black,
+              elevation: 8,
+              icon: const Icon(Icons.add_rounded),
+              label: Text(l10n.bookNow, style: const TextStyle(fontWeight: FontWeight.w800)),
+            )
+          : null,
+      body: body,
+    );
+  }
+
+  Widget _buildLoaded(
+      AppLocalizations l10n, AppBranchState branchState, AuthSession? session, CustomerProfileState profileState) {
+    final name = customerDisplayName(session, profileState);
+    final locale = Localizations.localeOf(context).toString();
+    final today = DateFormat('EEEE, MMM d', locale).format(DateTime.now());
+    final lastVisit = _reviewableAppointments.isNotEmpty ? _reviewableAppointments.first : null;
+    final requiredActions = _buildRequiredActionsSection(session, profileState);
+    final isAmharic = context.watch<AppLocaleState>().isAmharic;
+
+    return RefreshIndicator(
+      color: KemekemColors.goldBright,
+      onRefresh: _loadData,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: KHeroBackground(
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                    color: KemekemColors.goldBright, borderRadius: BorderRadius.circular(10)),
+                                child: Icon(Icons.content_cut_rounded, color: Colors.black, size: 20),
+                              ),
+                              const SizedBox(width: 10),
+                              Text('KEMEKEM',
+                                  style: TextStyle(
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.5,
+                                      fontSize: 15,
+                                      color: KemekemColors.goldBright)),
+                            ],
+                          ),
+                          Container(
+                            decoration: BoxDecoration(
+                              color: KemekemColors.surfaceElevated,
+                              borderRadius: BorderRadius.circular(KemekemRadii.pill),
+                              border: Border.all(color: KemekemColors.border),
+                            ),
+                            child: Row(
+                              children: [
+                                IconButton(
+                                  icon: Text(
+                                    isAmharic ? 'EN' : 'አማ',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.bold, color: KemekemColors.goldBright, fontSize: 13),
+                                  ),
+                                  tooltip: l10n.languageToggle,
+                                  onPressed: () => context.read<AppLocaleState>().toggleLocale(),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.person_outline_rounded, size: 20),
+                                  tooltip: 'Profile',
+                                  onPressed: _openProfile,
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.history_rounded, size: 20),
+                                  tooltip: 'Haircut passport',
+                                  onPressed: _openPassport,
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.notifications_none_rounded, size: 20),
+                                  tooltip: 'Notifications',
+                                  onPressed: () => showNotificationsSheet(context),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 28),
+                      Text('Hey, $name',
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: kemekemDisplay(context, size: 34)),
+                      Text(today, style: TextStyle(color: KemekemColors.textSecondary, fontSize: 15)),
+                      const SizedBox(height: 22),
+                      KSearchBar(hint: 'Search barbershops, areas…', onTap: () => _openDiscovery(1)),
+                      if (_waitlistOffers.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        ..._waitlistOffers.asMap().entries.map((entry) => Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: KFadeSlideIn(index: entry.key, child: _buildWaitlistOffer(entry.value, locale)),
+                            )),
+                      ],
+                      if (requiredActions != null) requiredActions,
+                      const SizedBox(height: 22),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          KQuickAction(
+                              icon: Icons.calendar_month_rounded,
+                              label: 'Book',
+                              highlight: true,
+                              onTap: () => _openBooking()),
+                          KQuickAction(
+                            icon: Icons.groups_rounded,
+                            label: _myQueueItem != null ? 'In queue' : 'Queue',
+                            onTap: _myQueueItem != null ? _confirmLeaveQueue : _joinQueue,
+                          ),
+                          KQuickAction(icon: Icons.badge_rounded, label: 'Passport', onTap: _openPassport),
+                          KQuickAction(icon: Icons.explore_rounded, label: 'Explore', onTap: () => _openDiscovery(0)),
+                        ],
+                      ),
+                      if (_lastCut != null || lastVisit != null) ...[
+                        const SizedBox(height: 28),
+                        Text('Book again', style: kemekemLabel(color: KemekemColors.textSecondary)),
+                        const SizedBox(height: 12),
+                        KRebookCard(
+                          barberName: _lastCut?.barberName ?? lastVisit?.barberName ?? 'Your barber',
+                          serviceName: _lastCut?.serviceName ?? lastVisit?.serviceName ?? 'Last service',
+                          rating: _rebookBarberRating ?? 0,
+                          onBook: () => _openBooking(),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      _buildNearbySection(l10n, branchState),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+            sliver: SliverToBoxAdapter(child: _buildBentoDashboard(l10n)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWaitlistOffer(WaitlistOffer offer, String locale) {
+    return KBentoTile(
+      gradient: KemekemGradients.shop(2),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.bolt_rounded, color: KemekemColors.goldBright),
+              const SizedBox(width: 8),
+              Expanded(child: Text('Waitlist slot open!', style: kemekemDisplay(context, size: 16))),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('${offer.serviceName} with ${offer.barberName}',
+              style: TextStyle(color: KemekemColors.textSecondary, fontSize: 13)),
+          Text(
+            DateFormat('EEE, MMM d • HH:mm', locale).format(offer.offeredStartTime),
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+          ),
+          if (offer.depositEtb > 0)
+            Text('Deposit: ${formatEtb(offer.depositEtb)}', style: kemekemLabel(color: KemekemColors.goldBright)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => _declineWaitlistOffer(offer),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+                  child: const Text('Decline'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: KemekemColors.goldBright,
+                    foregroundColor: Colors.black,
+                    minimumSize: const Size(0, 44),
+                  ),
+                  onPressed: () => _acceptWaitlistOffer(offer),
+                  child: const Text('Accept & book'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -1121,14 +1097,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         break;
       }
     }
-    AppointmentSummary? pendingReviewAppt = _reviewableAppointments.isNotEmpty ? _reviewableAppointments.first : null;
+    final pendingReviewAppt = _reviewableAppointments.isNotEmpty ? _reviewableAppointments.first : null;
+    ManualPaymentSubmission? rejectedPayment;
+    for (final p in _recentPayments) {
+      if (p.isRejected) {
+        rejectedPayment = p;
+        break;
+      }
+    }
 
-    if (hasPhone && pendingDepositAppt == null && pendingReviewAppt == null) {
+    if (hasPhone && pendingDepositAppt == null && pendingReviewAppt == null && rejectedPayment == null) {
       return null;
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.only(top: 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1155,8 +1138,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Complete profile required', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black)),
-                        Text('Link phone & name for 1-tap bookings', style: TextStyle(color: Colors.black54, fontSize: 12)),
+                        Text('Complete your profile',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black)),
+                        Text('Add your phone for 1-tap bookings',
+                            style: TextStyle(color: Colors.black54, fontSize: 12)),
                       ],
                     ),
                   ),
@@ -1176,10 +1161,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                   Container(
                     width: 40,
                     height: 40,
-                    decoration: BoxDecoration(
-                      color: KemekemColors.goldBright,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
+                    decoration: BoxDecoration(color: KemekemColors.goldBright, borderRadius: BorderRadius.circular(12)),
                     child: const Icon(Icons.payment_rounded, color: Colors.black, size: 22),
                   ),
                   const SizedBox(width: 14),
@@ -1187,49 +1169,93 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Pay deposit due · ${pendingDepositAppt.servicePriceEtb.toStringAsFixed(0)} ETB', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
-                        Text('${pendingDepositAppt.serviceName} with ${pendingDepositAppt.barberName ?? "barber"}', style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 12)),
+                        Text(
+                          'Deposit due · ${formatEtb(pendingDepositAppt.servicePriceEtb)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white),
+                        ),
+                        Text(
+                          '${pendingDepositAppt.serviceName} with ${pendingDepositAppt.barberName ?? "barber"}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: KemekemColors.textSecondary, fontSize: 12),
+                        ),
                       ],
                     ),
                   ),
-                  const KBadge(label: 'PAY DEPOSIT', color: KemekemColors.goldBright),
+                  KBadge(label: 'PAY', color: KemekemColors.goldBright),
                 ],
               ),
             ),
             const SizedBox(height: 10),
           ],
-          if (pendingReviewAppt != null) ...[
+          if (rejectedPayment != null) ...[
             KBentoTile(
-              onTap: () => _openReview(pendingReviewAppt),
+              onTap: _openPayments,
               padding: const EdgeInsets.all(16),
-
               child: Row(
                 children: [
-                  const Icon(Icons.rate_review_outlined, color: KemekemColors.goldBright, size: 22),
+                  Icon(Icons.error_outline_rounded, color: KemekemColors.error, size: 22),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Rate cut with ${pendingReviewAppt.barberName ?? "your barber"}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
-                        Text('${pendingReviewAppt.serviceName} · Tap to leave feedback', style: const TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
+                        const Text('A payment was rejected',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white)),
+                        Text(
+                          rejectedPayment.verifierNotes?.trim().isNotEmpty == true
+                              ? rejectedPayment.verifierNotes!.trim()
+                              : 'Tap to see why and resubmit',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: KemekemColors.textMuted, fontSize: 12),
+                        ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 20),
+                  Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
                 ],
               ),
             ),
+            const SizedBox(height: 10),
           ],
+          if (pendingReviewAppt != null)
+            KBentoTile(
+              onTap: () => _openReview(pendingReviewAppt),
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Icon(Icons.rate_review_outlined, color: KemekemColors.goldBright, size: 22),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Rate your cut with ${pendingReviewAppt.barberName ?? "your barber"}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.white),
+                        ),
+                        Text('${pendingReviewAppt.serviceName} · Tap to leave feedback',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 20),
+                ],
+              ),
+            ),
         ],
       ),
     );
   }
 
-
   Widget _buildNearbySection(AppLocalizations l10n, AppBranchState branchState) {
-
-    void openMap() => Navigator.push(context, MaterialPageRoute(builder: (_) => const DiscoveryHubScreen(initialTab: 0)));
     DiscoveryBranch? selectedBranch;
     for (final b in _discoveryBranches) {
       if (b.id == branchState.selectedBranchId) {
@@ -1244,12 +1270,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         KSectionHeader(
           title: l10n.nearbyBranches,
           action: selectedBranch != null ? 'Reviews' : 'Map',
-          onAction: selectedBranch != null ? () => _openBranchReviews(selectedBranch!) : openMap,
+          onAction: selectedBranch != null ? () => _openBranchReviews(selectedBranch!) : () => _openDiscovery(0),
         ),
         const SizedBox(height: 12),
         if (_discoveryBranches.isEmpty)
           KBentoTile(
-            onTap: openMap,
+            onTap: () => _openDiscovery(0),
             padding: const EdgeInsets.all(18),
             child: Row(
               children: [
@@ -1260,7 +1286,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     color: KemekemColors.goldBright.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: const Icon(Icons.map_rounded, color: KemekemColors.goldBright),
+                  child: Icon(Icons.map_rounded, color: KemekemColors.goldBright),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -1268,11 +1294,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Explore on the map', style: kemekemDisplay(context, size: 16)),
-                      const Text('Find Kemekem shops near you', style: TextStyle(color: KemekemColors.textSecondary, fontSize: 12)),
+                      Text('Find Kemekem shops near you',
+                          style: TextStyle(color: KemekemColors.textSecondary, fontSize: 12)),
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
+                Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
               ],
             ),
           )
@@ -1286,17 +1313,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
               separatorBuilder: (_, __) => const SizedBox(width: 16),
               itemBuilder: (_, index) {
                 final branch = _discoveryBranches[index];
-                final selected = branch.id == branchState.selectedBranchId;
-                return PremiumShopCard(
+                return KFadeSlideIn(
                   index: index,
-                  name: branch.name,
-                  area: branch.area,
-                  barberCount: branch.barberCount,
-                  distance: branch.distanceKm > 0 ? '${branch.distanceKm.toStringAsFixed(1)} km' : branch.locationCity,
-                  selected: selected,
-                  onTap: () => branchState.selectBranch(branch.id),
-                  onBook: _openBooking,
-                  onReviews: () => _openBranchReviews(branch),
+                  child: PremiumShopCard(
+                    index: index,
+                    name: branch.name,
+                    area: branch.area,
+                    barberCount: branch.barberCount,
+                    distance:
+                        branch.distanceKm > 0 ? '${branch.distanceKm.toStringAsFixed(1)} km' : branch.locationCity,
+                    selected: branch.id == branchState.selectedBranchId,
+                    onTap: () => branchState.selectBranch(branch.id),
+                    onBook: _openBooking,
+                    onReviews: () => _openBranchReviews(branch),
+                  ),
                 );
               },
             ),
@@ -1305,253 +1335,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     );
   }
 
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    final branchState = context.watch<AppBranchState>();
-    final session = context.watch<AuthState>().session;
-    final profileState = context.watch<CustomerProfileState>();
-    final name = customerDisplayName(session, profileState);
-    final waitingCount = _liveShop?.waitingCount ?? 0;
-    final position = _myQueuePosition();
-    final today = DateFormat('EEEE, MMM d').format(DateTime.now());
-
-    final lastVisit = _reviewableAppointments.isNotEmpty ? _reviewableAppointments.first : null;
-
-    return Scaffold(
-      backgroundColor: KemekemColors.bg,
-      extendBody: true,
-      floatingActionButton: _error == null && !_loading
-          ? FloatingActionButton.extended(
-              onPressed: _openBooking,
-              backgroundColor: KemekemColors.goldBright,
-              foregroundColor: Colors.black,
-              elevation: 8,
-              icon: const Icon(Icons.add_rounded),
-              label: Text(l10n.bookNow, style: const TextStyle(fontWeight: FontWeight.w800)),
-            )
-          : null,
-      body: _loading
-          ? const Padding(
-              padding: EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  KShimmer(width: 120, height: 24, radius: 8),
-                  SizedBox(height: 20),
-                  KShimmer(width: double.infinity, height: 52, radius: 28),
-                  SizedBox(height: 24),
-                  KShimmer(width: 180, height: 20),
-                  SizedBox(height: 16),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    physics: NeverScrollableScrollPhysics(),
-                    child: Row(children: [
-                      KShimmer(width: 272, height: 280, radius: 28),
-                      SizedBox(width: 16),
-                      KShimmer(width: 272, height: 280, radius: 28),
-                    ]),
-                  ),
-                ],
-              ),
-            )
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.cloud_off_rounded, size: 56, color: KemekemColors.textMuted),
-                        const SizedBox(height: 16),
-                        Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: KemekemColors.textSecondary)),
-                        const SizedBox(height: 20),
-                        KPrimaryButton(label: 'Retry', inverted: true, onPressed: _loadData),
-                      ],
-                    ),
-                  ),
-                )
-              : RefreshIndicator(
-                  color: KemekemColors.goldBright,
-                  onRefresh: _loadData,
-                  child: CustomScrollView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: KHeroBackground(
-                          child: SafeArea(
-                            bottom: false,
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Container(
-                                            width: 36,
-                                            height: 36,
-                                            decoration: BoxDecoration(
-                                              color: KemekemColors.goldBright,
-                                              borderRadius: BorderRadius.circular(10),
-                                            ),
-                                            child: const Icon(Icons.content_cut_rounded, color: Colors.black, size: 20),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          const Text('KEMEKEM', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.5, fontSize: 15, color: KemekemColors.goldBright)),
-                                        ],
-                                      ),
-                                      Container(
-                                        decoration: BoxDecoration(
-                                          color: KemekemColors.surfaceElevated,
-                                          borderRadius: BorderRadius.circular(KemekemRadii.pill),
-                                          border: Border.all(color: KemekemColors.border),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            IconButton(
-                                              icon: Text(
-                                                context.watch<AppLocaleState>().isAmharic ? 'EN' : 'አማ',
-                                                style: const TextStyle(fontWeight: FontWeight.bold, color: KemekemColors.goldBright, fontSize: 13),
-                                              ),
-                                              tooltip: l10n.languageToggle,
-                                              onPressed: () => context.read<AppLocaleState>().toggleLocale(),
-                                            ),
-                                            IconButton(icon: const Icon(Icons.person_outline_rounded, size: 20), onPressed: _openProfile),
-                                            IconButton(icon: const Icon(Icons.history_rounded, size: 20), onPressed: _showHaircutPassport),
-                                            IconButton(icon: const Icon(Icons.notifications_none_rounded, size: 20), onPressed: _showNotifications),
-                                          ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 28),
-                                  Text('Hey, $name', style: kemekemDisplay(context, size: 34)),
-                                  Text(today, style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 15)),
-                                  const SizedBox(height: 22),
-                                  KSearchBar(
-                                    hint: 'Search barbershops, areas…',
-                                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DiscoveryHubScreen(initialTab: 1))),
-                                  ),
-                                  if (_waitlistOffers.isNotEmpty) ...[
-                                    const SizedBox(height: 16),
-                                    ..._waitlistOffers.map((offer) => Padding(
-                                          padding: const EdgeInsets.only(bottom: 10),
-                                          child: KBentoTile(
-                                            gradient: KemekemGradients.shop(2),
-                                            padding: const EdgeInsets.all(16),
-                                            child: Column(
-                                              crossAxisAlignment: CrossAxisAlignment.start,
-                                              children: [
-                                                Row(
-                                                  children: [
-                                                    const Icon(Icons.bolt_rounded, color: KemekemColors.goldBright),
-                                                    const SizedBox(width: 8),
-                                                    Expanded(
-                                                      child: Text(
-                                                        'Waitlist slot open!',
-                                                        style: kemekemDisplay(context, size: 16),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                                const SizedBox(height: 8),
-                                                Text(
-                                                  '${offer.serviceName} with ${offer.barberName}',
-                                                  style: const TextStyle(color: KemekemColors.textSecondary, fontSize: 13),
-                                                ),
-                                                Text(
-                                                  DateFormat('EEE, MMM d • HH:mm').format(offer.offeredStartTime),
-                                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                                                ),
-                                                if (offer.depositEtb > 0)
-                                                  Text(
-                                                    'Deposit: ${offer.depositEtb.toStringAsFixed(0)} ETB',
-                                                    style: kemekemLabel(color: KemekemColors.goldBright),
-                                                  ),
-                                                const SizedBox(height: 12),
-                                                Row(
-                                                  children: [
-                                                    Expanded(
-                                                      child: OutlinedButton(
-                                                        onPressed: () => _declineWaitlistOffer(offer),
-                                                        child: const Text('Decline'),
-                                                      ),
-                                                    ),
-                                                    const SizedBox(width: 10),
-                                                    Expanded(
-                                                      child: ElevatedButton(
-                                                        style: ElevatedButton.styleFrom(
-                                                          backgroundColor: KemekemColors.goldBright,
-                                                          foregroundColor: Colors.black,
-                                                        ),
-                                                        onPressed: () => _acceptWaitlistOffer(offer),
-                                                        child: const Text('Accept & book'),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        )),
-                                  ],
-                                  if (_buildRequiredActionsSection(session, profileState) != null) ...[
-                                    _buildRequiredActionsSection(session, profileState)!,
-                                  ],
-                                  const SizedBox(height: 22),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                                    children: [
-                                      KQuickAction(icon: Icons.calendar_month_rounded, label: 'Book', highlight: true, onTap: () => _openBooking()),
-                                      KQuickAction(
-                                        icon: Icons.groups_rounded,
-                                        label: _myQueueItem != null ? 'In queue' : 'Queue',
-                                        onTap: _myQueueItem != null ? _leaveQueue : _joinQueue,
-                                      ),
-                                      KQuickAction(icon: Icons.badge_rounded, label: 'Passport', onTap: _showHaircutPassport),
-                                      KQuickAction(
-                                        icon: Icons.explore_rounded,
-                                        label: 'Explore',
-                                        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const DiscoveryHubScreen(initialTab: 0))),
-                                      ),
-                                    ],
-                                  ),
-
-                                  if (_lastCut != null || lastVisit != null) ...[
-                                    const SizedBox(height: 28),
-                                    Text('Book again', style: kemekemLabel(color: KemekemColors.textSecondary)),
-                                    const SizedBox(height: 12),
-                                    KRebookCard(
-                                      barberName: _lastCut?.barberName ?? lastVisit?.barberName ?? 'Your barber',
-                                      serviceName: _lastCut?.serviceName ?? lastVisit?.serviceName ?? 'Last service',
-                                      rating: _rebookBarberRating ?? 0,
-                                      onBook: () => _openBooking(),
-                                    ),
-                                  ],
-                                  const SizedBox(height: 8),
-                                  _buildNearbySection(l10n, branchState),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-                        sliver: SliverToBoxAdapter(child: _buildBentoDashboard(l10n, position, waitingCount)),
-                      ),
-                    ],
-                  ),
-                ),
-    );
-  }
-
-  Widget _buildBentoDashboard(AppLocalizations l10n, int? position, int waitingCount) {
+  Widget _buildBentoDashboard(AppLocalizations l10n) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1559,7 +1343,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_loyalty != null)
+              if (_loyalty != null) ...[
                 Expanded(
                   flex: 2,
                   child: KBentoTile(
@@ -1572,22 +1356,21 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                         Text('LOYALTY', style: kemekemLabel(color: KemekemColors.goldBright)),
                         Text('${_loyalty!.pointsBalance}', style: kemekemDisplay(context, size: 36)),
                         KBadge(
-                          label: _loyaltyAccounts.length > 1 ? '${_loyalty!.vipTier} • ${_loyaltyAccounts.length} barbers' : _loyalty!.vipTier,
+                          label: _loyaltyAccounts.length > 1
+                              ? '${_loyalty!.vipTier} • ${_loyaltyAccounts.length} barbers'
+                              : _loyalty!.vipTier,
                           compact: true,
                         ),
                       ],
                     ),
                   ),
                 ),
-              if (_loyalty != null) const SizedBox(width: 12),
-              Expanded(
-                flex: 3,
-                child: _buildQueueBento(position, waitingCount),
-              ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(flex: 3, child: _buildQueueBento()),
             ],
           ),
         ),
-        const SizedBox(height: 12),
         if (_upcomingAppointments.isNotEmpty) ...[
           const SizedBox(height: 12),
           _buildUpcomingBento(),
@@ -1598,13 +1381,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Expanded(child: _buildMembershipBento()),
-              if (_reviewableAppointments.isNotEmpty) ...[
-                const SizedBox(width: 12),
-                Expanded(child: _buildReviewBento()),
-              ],
+              const SizedBox(width: 12),
+              Expanded(child: _buildPaymentsBento()),
             ],
           ),
         ),
+        if (_reviewableAppointments.isNotEmpty) ...[const SizedBox(height: 12), _buildReviewBento()],
         if (_qrBranch != null) ...[const SizedBox(height: 12), _buildQrBento(l10n)],
         const SizedBox(height: 80),
       ],
@@ -1612,118 +1394,68 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   }
 
   Widget _buildUpcomingBento() {
-    final booked = _upcomingAppointments
-        .where((a) => a.status == 'BOOKED' || a.status == 'PENDING_PAYMENT')
-        .take(3)
-        .toList();
-    final active = _upcomingAppointments
-        .where((a) => a.status == 'ARRIVED' || a.status == 'IN_SERVICE')
-        .take(2)
-        .toList();
+    final booked = _upcomingAppointments.where((a) => a.status == 'BOOKED' || a.status == 'PENDING_PAYMENT').toList();
+    final active =
+        _upcomingAppointments.where((a) => a.status == 'ARRIVED' || a.status == 'IN_SERVICE').take(2).toList();
+    final hasMore = booked.length > 3;
 
     return KBentoTile(
       light: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (booked.isNotEmpty) ...[
-            Text('UPCOMING', style: kemekemLabel(color: Colors.black45)),
-            const SizedBox(height: 10),
-            ...booked.map((appt) => _buildAppointmentRow(appt, canCancel: true)),
-          ],
+          Row(
+            children: [
+              Expanded(
+                  child: Text(active.isNotEmpty && booked.isEmpty ? 'IN PROGRESS' : 'UPCOMING',
+                      style: kemekemLabel(color: Colors.black45))),
+              TextButton(
+                onPressed: _openAppointments,
+                style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 44), padding: const EdgeInsets.symmetric(horizontal: 10)),
+                child: Text(
+                  hasMore ? 'See all (${booked.length})' : 'See all',
+                  style: const TextStyle(color: Colors.black87, fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          ...booked.take(3).toList().asMap().entries.map((entry) => KFadeSlideIn(
+                index: entry.key,
+                child: CustomerAppointmentRow(
+                  appointment: entry.value,
+                  onCancel: () => _cancelAppointment(entry.value),
+                  onPayDeposit: () => _payDepositForAppointment(entry.value),
+                  onPaymentStatus: () => _showPaymentStatus(entry.value),
+                ),
+              )),
           if (active.isNotEmpty) ...[
-            if (booked.isNotEmpty) const SizedBox(height: 12),
-            Text('IN PROGRESS', style: kemekemLabel(color: Colors.black45)),
-            const SizedBox(height: 10),
-            ...active.map((appt) => _buildAppointmentRow(appt, canCancel: false)),
+            if (booked.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('IN PROGRESS', style: kemekemLabel(color: Colors.black45)),
+              const SizedBox(height: 10),
+            ],
+            ...active.asMap().entries.map((entry) => KFadeSlideIn(
+                  index: entry.key,
+                  child: CustomerAppointmentRow(
+                    appointment: entry.value,
+                    onSubmitReference: () => _openManualPayment(preselected: entry.value),
+                  ),
+                )),
           ],
         ],
       ),
     );
   }
 
-  Widget _buildAppointmentRow(AppointmentSummary appt, {required bool canCancel}) {
-    final pendingPayment = appt.status == 'PENDING_PAYMENT';
-    final scheduledStr = appt.startTime != null ? DateFormat('EEE HH:mm').format(appt.startTime!) : appt.status;
-    final estimatedStr = appt.estimatedStart != null ? DateFormat('HH:mm').format(appt.estimatedStart!) : null;
-    final isLate = appt.delayMinutes >= 10;
-    final isEarly = appt.delayMinutes <= -10;
+  Widget _buildQueueBento() {
+    final position = _myQueuePosition();
+    final waiting = _waitingQueue();
+    final waitingCount = waiting.length;
+    final serverEta = waiting.isNotEmpty ? waiting.last.estimatedWaitMinutes : null;
+    final isMyTurn = _myQueueItem != null && (_myQueueItem!.status == 'NOTIFIED' || position == 1);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.04),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.black.withValues(alpha: 0.08)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(appt.serviceName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black)),
-                ),
-                if (isLate)
-                  KBadge(label: 'Late +${appt.delayMinutes}m', color: Colors.orange, compact: true)
-                else if (isEarly)
-                  KBadge(label: 'Early ${appt.delayMinutes}m', color: KemekemColors.success, compact: true)
-                else
-                  const KBadge(label: 'On time', color: KemekemColors.success, compact: true),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${appt.barberName ?? "Barber"} • Scheduled: $scheduledStr',
-              style: const TextStyle(color: Colors.black54, fontSize: 12),
-            ),
-            if (estimatedStr != null && estimatedStr != (appt.startTime != null ? DateFormat('HH:mm').format(appt.startTime!) : ''))
-              Text(
-                'Est. Start: $estimatedStr ${appt.statusDetail != null ? "• ${appt.statusDetail}" : ""}',
-                style: TextStyle(
-                  color: isLate ? Colors.deepOrange : KemekemColors.goldBright,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 12,
-                ),
-              ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                if (pendingPayment) ...[
-                  TextButton(
-                    onPressed: () => _showPaymentStatus(appt),
-                    child: const Text('Status', style: TextStyle(color: Colors.black87, fontSize: 12)),
-                  ),
-                  TextButton(
-                    onPressed: () => _payDepositForAppointment(appt),
-                    child: const Text('Pay Deposit', style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 12)),
-                  ),
-                ] else if (canCancel)
-                  TextButton(
-                    onPressed: () => _cancelAppointment(appt),
-                    child: const Text('Cancel booking', style: TextStyle(color: KemekemColors.error, fontSize: 12)),
-                  )
-                else ...[
-                  TextButton.icon(
-                    onPressed: _showManualPaymentModal,
-                    icon: const Icon(Icons.receipt_long_rounded, size: 16, color: KemekemColors.goldBright),
-                    label: const Text('Pay Post-Service / Receipt', style: TextStyle(color: KemekemColors.goldBright, fontWeight: FontWeight.bold, fontSize: 12)),
-                  ),
-                ],
-              ],
-            ),
-
-          ],
-        ),
-      ),
-    );
-  }
-
-
-  Widget _buildQueueBento(int? position, int waitingCount) {
     return KBentoTile(
       light: true,
       onTap: _myQueueItem == null ? _joinQueue : null,
@@ -1734,28 +1466,82 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             children: [
               Text('LIVE QUEUE', style: kemekemLabel(color: Colors.black45)),
               const Spacer(),
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: _wsConnected ? KemekemColors.success : Colors.orange),
+              Tooltip(
+                message: _wsConnected ? 'Live updates on' : 'Reconnecting…',
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                      shape: BoxShape.circle, color: _wsConnected ? KemekemColors.success : Colors.orange),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 10),
-          if (_myQueueItem == null || position == null) ...[
-            Text('~${waitingCount * 15} min', style: kemekemDisplay(context, size: 26, color: Colors.black)),
-            Text('$waitingCount ahead', style: const TextStyle(color: Colors.black54, fontSize: 12)),
-          ] else ...[
-            Text('#$position', style: kemekemDisplay(context, size: 32, color: Colors.black)),
-            Text('~${_myQueueItem!.estimatedWaitMinutes} min left', style: const TextStyle(color: Colors.black54, fontSize: 12)),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _leaveQueue,
-              icon: const Icon(Icons.exit_to_app, size: 16, color: KemekemColors.error),
-              label: const Text('Leave queue', style: TextStyle(color: KemekemColors.error, fontSize: 12)),
-              style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: Size.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+          KLiveAnnouncement(
+            announcement: isMyTurn ? "It's your turn — head to the chair" : null,
+            child: KCrossFade(
+              value: '${_myQueueItem?.id}:$isMyTurn:${position ?? waitingCount}:${serverEta ?? -1}',
+              child: (_myQueueItem == null || position == null)
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (serverEta != null) ...[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              const Text('~', style: TextStyle(color: Colors.black, fontSize: 26)),
+                              KAnimatedNumber(
+                                value: serverEta,
+                                style: kemekemDisplay(context, size: 26, color: Colors.black),
+                              ),
+                              const Text(' min', style: TextStyle(color: Colors.black, fontSize: 26)),
+                            ],
+                          ),
+                          Text('$waitingCount ahead · tap to join',
+                              style: const TextStyle(color: Colors.black54, fontSize: 12)),
+                        ] else ...[
+                          Text('No one waiting', style: kemekemDisplay(context, size: 20, color: Colors.black)),
+                          const Text('Wait time shown after you join',
+                              style: TextStyle(color: Colors.black54, fontSize: 12)),
+                        ],
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        isMyTurn
+                            ? Text('Your turn', style: kemekemDisplay(context, size: 24, color: Colors.black))
+                            : Row(
+                                crossAxisAlignment: CrossAxisAlignment.baseline,
+                                textBaseline: TextBaseline.alphabetic,
+                                children: [
+                                  const Text('#', style: TextStyle(color: Colors.black, fontSize: 32)),
+                                  KAnimatedNumber(
+                                    value: position,
+                                    style: kemekemDisplay(context, size: 32, color: Colors.black),
+                                  ),
+                                ],
+                              ),
+                        Text(
+                          isMyTurn ? 'Head to the chair' : '~${_myQueueItem!.estimatedWaitMinutes} min left',
+                          style: const TextStyle(color: Colors.black54, fontSize: 12),
+                        ),
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          onPressed: _confirmLeaveQueue,
+                          icon: Icon(Icons.exit_to_app, size: 16, color: KemekemColors.error),
+                          label: Text('Leave queue', style: TextStyle(color: KemekemColors.error, fontSize: 12)),
+                          style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                        ),
+                      ],
+                    ),
             ),
-          ],
+          ),
         ],
       ),
     );
@@ -1766,13 +1552,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     return KBentoTile(
       onTap: membership != null ? _renewMembership : _showMembershipPlans,
       child: membership == null
-          ? const Column(
+          ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(Icons.workspace_premium_rounded, color: KemekemColors.gold, size: 28),
-                SizedBox(height: 8),
-                Text('Membership', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                const Text('Membership', style: TextStyle(fontWeight: FontWeight.w700)),
                 Text('VIP plans', style: TextStyle(color: KemekemColors.textMuted, fontSize: 11)),
               ],
             )
@@ -1781,25 +1567,72 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
               children: [
                 KBadge(label: membership.planName.toUpperCase(), compact: true),
                 const SizedBox(height: 8),
-                Text('${membership.remainingHaircuts} cuts left', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                Text('${membership.remainingHaircuts} cuts left',
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
               ],
             ),
+    );
+  }
+
+  Widget _buildPaymentsBento() {
+    final pending = _recentPayments.where((p) => p.isPending).length;
+    final rejected = _recentPayments.where((p) => p.isRejected).length;
+    final String subtitle;
+    final Color subtitleColor;
+    if (rejected > 0) {
+      subtitle = '$rejected rejected';
+      subtitleColor = KemekemColors.error;
+    } else if (pending > 0) {
+      subtitle = '$pending pending';
+      subtitleColor = KemekemColors.goldBright;
+    } else if (_recentPayments.isNotEmpty) {
+      subtitle = 'All verified';
+      subtitleColor = KemekemColors.success;
+    } else {
+      subtitle = 'Telebirr · CBE Birr';
+      subtitleColor = KemekemColors.textMuted;
+    }
+
+    return KBentoTile(
+      onTap: _openPayments,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.receipt_long_rounded, color: KemekemColors.goldBright, size: 28),
+          const SizedBox(height: 8),
+          const Text('Payments', style: TextStyle(fontWeight: FontWeight.w700)),
+          Text(subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: subtitleColor, fontSize: 11, fontWeight: FontWeight.w600)),
+        ],
+      ),
     );
   }
 
   Widget _buildReviewBento() {
     final next = _reviewableAppointments.first;
     return KBentoTile(
-      gradient: const LinearGradient(colors: [Color(0xFF2A1F0A), Color(0xFF141414)]),
+      gradient: LinearGradient(colors: [Color(0xFF2A1F0A), KemekemColors.surfaceElevated]),
       onTap: () => _openReview(next),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
+      child: Row(
         children: [
-          const Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 24),
-          const SizedBox(height: 6),
-          const Text('Rate visit', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-          Text(next.serviceName, style: const TextStyle(color: KemekemColors.textMuted, fontSize: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Icon(Icons.star_rounded, color: KemekemColors.goldBright, size: 24),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Rate your last visit', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                Text(next.serviceName,
+                    style: TextStyle(color: KemekemColors.textMuted, fontSize: 11),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
         ],
       ),
     );
@@ -1813,7 +1646,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(10),
-            child: QrImageView(data: qr.qrBookingUrl, version: QrVersions.auto, size: 64, backgroundColor: Colors.white),
+            child:
+                QrImageView(data: qr.qrBookingUrl, version: QrVersions.auto, size: 64, backgroundColor: Colors.white),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -1821,8 +1655,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(l10n.branchQr.toUpperCase(), style: kemekemLabel(color: Colors.black45, spacing: 1)),
-                Text(qr.name, style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.black)),
-                Text('Scan to book · ${qr.area}', style: const TextStyle(color: Colors.black54, fontSize: 11)),
+                Text(qr.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w800, color: Colors.black)),
+                Text('Scan to book · ${qr.area}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.black54, fontSize: 11)),
               ],
             ),
           ),
@@ -1830,5 +1670,105 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
       ),
     );
   }
+}
 
+class _HomeSkeleton extends StatelessWidget {
+  const _HomeSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return const SafeArea(
+      child: Padding(
+        padding: EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            KShimmer(width: 120, height: 24, radius: 8),
+            SizedBox(height: 20),
+            KShimmer(width: double.infinity, height: 52, radius: 28),
+            SizedBox(height: 24),
+            KShimmer(width: 180, height: 20),
+            SizedBox(height: 16),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              physics: NeverScrollableScrollPhysics(),
+              child: Row(children: [
+                KShimmer(width: 272, height: 280, radius: 28),
+                SizedBox(width: 16),
+                KShimmer(width: 272, height: 280, radius: 28),
+              ]),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown until a branch is resolved: lets the customer pick one, or retry the branch load.
+class _NoBranchPrompt extends StatelessWidget {
+  final AppBranchState branchState;
+
+  const _NoBranchPrompt({required this.branchState});
+
+  @override
+  Widget build(BuildContext context) {
+    final branches = branchState.activeBranches;
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.storefront_rounded, size: 56, color: KemekemColors.goldBright),
+              const SizedBox(height: 16),
+              Text('Choose a branch', textAlign: TextAlign.center, style: kemekemDisplay(context, size: 24)),
+              const SizedBox(height: 8),
+              Text(
+                branches.isEmpty
+                    ? "We couldn't load the branch list. Check your connection and try again."
+                    : 'Pick the Kemekem shop you want to see the live queue and bookings for.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: KemekemColors.textSecondary, height: 1.4),
+              ),
+              const SizedBox(height: 24),
+              ...branches.map((b) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: KBentoTile(
+                      onTap: () => branchState.selectBranch(b.id),
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        children: [
+                          Icon(Icons.location_on_outlined, color: KemekemColors.goldBright),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(b.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                Text(b.area, style: TextStyle(color: KemekemColors.textMuted, fontSize: 12)),
+                              ],
+                            ),
+                          ),
+                          Icon(Icons.chevron_right_rounded, color: KemekemColors.textMuted),
+                        ],
+                      ),
+                    ),
+                  )),
+              if (branches.isEmpty) ...[
+                KPrimaryButton(label: 'Retry', inverted: true, onPressed: () => branchState.refreshBranches()),
+              ] else ...[
+                TextButton(
+                  onPressed: () => branchState.refreshBranches(),
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                  child: Text('Refresh list', style: TextStyle(color: KemekemColors.goldBright)),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

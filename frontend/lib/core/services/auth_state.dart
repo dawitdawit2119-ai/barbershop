@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import '../models/auth_session.dart';
+import '../utils/user_messages.dart';
 import 'api_service.dart';
 import 'customer_profile_state.dart';
+import 'offline_cache_service.dart';
 import 'push_notification_service.dart';
 import 'token_storage.dart';
 
@@ -10,6 +12,8 @@ class AuthState extends ChangeNotifier {
   bool _loading = false;
   bool _initializing = true;
   String? _error;
+  String? _notice;
+  bool _offlineRestored = false;
   CustomerProfileState? _profileState;
 
   AuthSession? get session => _session;
@@ -17,6 +21,21 @@ class AuthState extends ChangeNotifier {
   bool get loading => _loading;
   bool get initializing => _initializing;
   String? get error => _error;
+
+  /// One-shot message for the login screen (e.g. "Your session has expired"). Cleared on read.
+  String? takeNotice() {
+    final n = _notice;
+    _notice = null;
+    return n;
+  }
+
+  /// True when the app started without connectivity and is running on the cached session.
+  /// The session will be re-validated on the next successful request.
+  bool get offlineRestored => _offlineRestored;
+
+  AuthState() {
+    ApiService.onUnauthorized = _onSessionExpired;
+  }
 
   void attachProfileState(CustomerProfileState profileState) {
     _profileState = profileState;
@@ -30,29 +49,35 @@ class AuthState extends ChangeNotifier {
     }
   }
 
+  void _bindSession(AuthSession session) {
+    _session = session;
+    ApiService.setToken(session.token);
+    ApiService.setRefreshToken(session.refreshToken);
+    OfflineCacheService.currentUserId = session.userId;
+  }
+
   Future<void> restoreSession() async {
     _initializing = true;
     notifyListeners();
 
     final stored = await TokenStorage.readSession();
     if (stored != null) {
-      ApiService.setToken(stored.token);
-      ApiService.setRefreshToken(stored.refreshToken);
+      _bindSession(stored);
 
-      var refreshed = await ApiService.getMe();
-      if (refreshed == null && stored.refreshToken != null) {
+      var me = await ApiService.getMeResult();
+      if (me.isServerRejection && stored.refreshToken != null) {
         final authResponse = await ApiService.refresh(stored.refreshToken!);
         if (authResponse != null) {
-          _session = authResponse;
-          ApiService.setToken(authResponse.token);
-          ApiService.setRefreshToken(authResponse.refreshToken);
+          _bindSession(authResponse);
           await TokenStorage.saveSession(authResponse);
-          refreshed = authResponse;
+          me = await ApiService.getMeResult();
         }
       }
 
-      if (refreshed != null) {
-        _session = stored.copyWith(
+      if (me.isSuccess && me.data != null) {
+        final refreshed = me.data!;
+        _offlineRestored = false;
+        _bindSession(stored.copyWith(
           token: refreshed.token.isNotEmpty ? refreshed.token : stored.token,
           refreshToken: refreshed.refreshToken ?? stored.refreshToken,
           userId: refreshed.userId,
@@ -63,15 +88,19 @@ class AuthState extends ChangeNotifier {
           customerId: refreshed.customerId,
           barberId: refreshed.barberId,
           permissions: refreshed.permissions,
-        );
+        ));
         await TokenStorage.saveSession(_session!);
         await _syncProfile();
         await PushNotificationService.registerCurrentDevice();
+      } else if (me.isNetworkError) {
+        // No connectivity: keep the cached session so barbers can work offline and replay
+        // queued actions later. Nothing is cleared until the server explicitly rejects the token.
+        _offlineRestored = true;
+        await _syncProfile();
       } else {
-        await TokenStorage.clear();
-        ApiService.setToken(null);
-        ApiService.setRefreshToken(null);
-        _profileState?.clear();
+        // The server rejected the token even after a refresh attempt: sign out for real.
+        await _clearLocalSession();
+        _notice = UserMessages.sessionExpired;
       }
     }
 
@@ -88,19 +117,12 @@ class AuthState extends ChangeNotifier {
 
     if (!result.isSuccess || result.data == null) {
       _loading = false;
-      _error = result.error ?? 'Invalid email or password';
+      _error = result.error ?? 'Incorrect email or password.';
       notifyListeners();
       return false;
     }
 
-    final session = result.data!;
-
-    _session = session;
-    ApiService.setToken(session.token);
-    ApiService.setRefreshToken(session.refreshToken);
-    await TokenStorage.saveSession(session);
-    await _syncProfile();
-    await PushNotificationService.registerCurrentDevice();
+    await applySession(result.data!);
     _loading = false;
     notifyListeners();
     return true;
@@ -127,16 +149,12 @@ class AuthState extends ChangeNotifier {
 
     if (session == null) {
       _loading = false;
-      _error = 'Registration failed';
+      _error = "We couldn't create your shop. Check the details and try again.";
       notifyListeners();
       return false;
     }
 
-    _session = session;
-    ApiService.setToken(session.token);
-    ApiService.setRefreshToken(session.refreshToken);
-    await TokenStorage.saveSession(session);
-    await _syncProfile();
+    await applySession(session);
     _loading = false;
     notifyListeners();
     return true;
@@ -161,41 +179,49 @@ class AuthState extends ChangeNotifier {
 
     if (session == null) {
       _loading = false;
-      _error = 'Registration failed';
+      _error = "We couldn't create your account. That email or phone may already be registered.";
       notifyListeners();
       return false;
     }
 
-    _session = session;
-    ApiService.setToken(session.token);
-    ApiService.setRefreshToken(session.refreshToken);
-    await TokenStorage.saveSession(session);
-    await _syncProfile();
-    await PushNotificationService.registerCurrentDevice();
+    await applySession(session);
     _loading = false;
     notifyListeners();
     return true;
   }
 
   Future<void> applySession(AuthSession session) async {
-    _session = session;
-    ApiService.setToken(session.token);
-    ApiService.setRefreshToken(session.refreshToken);
+    _offlineRestored = false;
+    _bindSession(session);
     await TokenStorage.saveSession(session);
     await _syncProfile();
     await PushNotificationService.registerCurrentDevice();
     notifyListeners();
   }
 
+  /// Called by the API layer when a token is rejected after refresh. Shows "session expired"
+  /// on the login screen instead of leaving the user on a screen where every action fails.
+  void _onSessionExpired() {
+    if (_session == null) return;
+    _notice = UserMessages.sessionExpired;
+    _clearLocalSession().then((_) => notifyListeners());
+  }
+
+  Future<void> _clearLocalSession() async {
+    _session = null;
+    _offlineRestored = false;
+    ApiService.setToken(null);
+    ApiService.setRefreshToken(null);
+    OfflineCacheService.currentUserId = null;
+    await TokenStorage.clear();
+    _profileState?.clear();
+  }
+
   Future<void> logout() async {
     await PushNotificationService.unregisterCurrentDevice();
     await ApiService.logout();
-    _session = null;
+    await _clearLocalSession();
     _error = null;
-    ApiService.setToken(null);
-    ApiService.setRefreshToken(null);
-    await TokenStorage.clear();
-    _profileState?.clear();
     notifyListeners();
   }
 }

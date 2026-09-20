@@ -38,3 +38,9 @@ logging:
   level:
     root: INFO
     com.barbershop: INFO
+
+demo:
+  seed-enabled: false
+
+minio:
+  demo-seed-enabled: false

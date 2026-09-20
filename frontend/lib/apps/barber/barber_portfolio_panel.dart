@@ -77,7 +77,7 @@ class _BarberPortfolioPanelState extends State<BarberPortfolioPanel> {
         ),
         const SizedBox(height: 8),
         if (_loading)
-          const LinearProgressIndicator(color: KemekemColors.gold)
+          LinearProgressIndicator(color: KemekemColors.gold)
         else if (_photos.isEmpty)
           const SizedBox(
             height: 160,

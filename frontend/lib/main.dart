@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 import 'apps/auth/login_screen.dart';
 import 'apps/platform/platform_console_screen.dart';
@@ -13,12 +14,22 @@ import 'core/services/app_branch_state.dart';
 import 'core/services/app_locale_state.dart';
 import 'core/services/auth_state.dart';
 import 'core/services/customer_profile_state.dart';
+import 'core/services/offline_sync_coordinator.dart';
 import 'core/theme/kemekem_theme.dart';
 import 'l10n/app_localizations.dart';
+
+/// Root navigator so services (deep links, session expiry) can navigate without a widget context.
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ApiConfig.loadOverrides();
+  final localeState = AppLocaleState();
+  await localeState.load();
+  final syncCoordinator = OfflineSyncCoordinator();
+  final themeController = KemekemThemeController();
+  await themeController.load();
+
   runApp(
     MultiProvider(
       providers: [
@@ -32,32 +43,75 @@ Future<void> main() async {
           },
         ),
         ChangeNotifierProvider(create: (_) => AppBranchState()),
-        ChangeNotifierProvider(create: (_) => AppLocaleState()),
+        ChangeNotifierProvider.value(value: localeState),
+        ChangeNotifierProvider.value(value: syncCoordinator),
+        ChangeNotifierProvider.value(value: themeController),
       ],
       child: const BarbershopApp(),
     ),
   );
 }
 
-class BarbershopApp extends StatelessWidget {
+class BarbershopApp extends StatefulWidget {
   const BarbershopApp({super.key});
+
+  @override
+  State<BarbershopApp> createState() => _BarbershopAppState();
+}
+
+class _BarbershopAppState extends State<BarbershopApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    // App-level so password-reset / verify-email links work while logged out.
+    DeepLinkService.init(rootNavigatorKey);
+    context.read<OfflineSyncCoordinator>().start();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    DeepLinkService.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    // Keeps KemekemColors in sync immediately when the OS switches light/dark while the
+    // theme mode is "system" — MaterialApp alone only updates Theme.of(context), not the
+    // static color getters the rest of the app reads.
+    context.read<KemekemThemeController>().updatePlatformBrightness(
+          SchedulerBinding.instance.platformDispatcher.platformBrightness,
+        );
+  }
 
   @override
   Widget build(BuildContext context) {
     final locale = context.watch<AppLocaleState>().locale;
+    final themeController = context.watch<KemekemThemeController>();
 
     return MaterialApp(
-      title: 'Barbershop OS',
+      title: 'Kemekem Barbershop',
+      navigatorKey: rootNavigatorKey,
       debugShowCheckedModeBanner: false,
       locale: locale,
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      theme: buildKemekemTheme(),
+      theme: buildKemekemLightTheme(),
+      darkTheme: buildKemekemTheme(),
+      themeMode: themeController.themeMode,
+      // Dismiss the keyboard when tapping outside any text field, app-wide.
+      builder: (context, child) => GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
+        child: child,
+      ),
       home: Consumer<AuthState>(
         builder: (context, auth, _) {
           if (auth.initializing) {
-            return const Scaffold(
-              body: Center(child: CircularProgressIndicator(color: Colors.amber)),
+            return Scaffold(
+              body: Center(child: CircularProgressIndicator(color: KemekemColors.goldBright)),
             );
           }
           if (!auth.isAuthenticated) {
@@ -103,16 +157,14 @@ class _RoleShell extends StatefulWidget {
 }
 
 class _RoleShellState extends State<_RoleShell> {
+  String? _boundUserId;
   String? _boundBranchId;
   String? _boundOrgId;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _syncBranchFromSession();
-      DeepLinkService.init(context);
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncBranchFromSession());
   }
 
   @override
@@ -124,9 +176,12 @@ class _RoleShellState extends State<_RoleShell> {
   void _syncBranchFromSession() {
     final session = context.read<AuthState>().session;
     if (session == null) return;
-    if (_boundBranchId == session.branchId && _boundOrgId == session.organizationId) {
+    if (_boundUserId == session.userId &&
+        _boundBranchId == session.branchId &&
+        _boundOrgId == session.organizationId) {
       return;
     }
+    _boundUserId = session.userId;
     _boundBranchId = session.branchId;
     _boundOrgId = session.organizationId;
     context.read<AppBranchState>().initFromSession(session);
@@ -134,7 +189,7 @@ class _RoleShellState extends State<_RoleShell> {
 
   @override
   void dispose() {
-    DeepLinkService.dispose();
+    // A different user may sign in next; never leak the previous branch selection.
     super.dispose();
   }
 
@@ -161,10 +216,10 @@ class _UnsupportedRoleScreen extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.block, color: Colors.amber, size: 48),
+              Icon(Icons.block, color: KemekemColors.goldBright, size: 48),
               const SizedBox(height: 16),
               Text(
-                'Role "$role" is not supported in the mobile app.',
+                'The "$role" role uses the web dashboard, not the mobile app.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 16),
               ),

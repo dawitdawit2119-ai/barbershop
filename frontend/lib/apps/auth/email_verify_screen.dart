@@ -84,7 +84,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
+            Text(
               'Enter the verification token sent to your registered email address.',
               style: TextStyle(color: KemekemColors.textSecondary),
             ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../core/widgets/motion.dart';
 
 /// Visual progress: Booked → Arrived → Cutting → Done
 class BarberStepper extends StatelessWidget {
@@ -28,6 +29,7 @@ class BarberStepper extends StatelessWidget {
   Widget build(BuildContext context) {
     final current = _currentIndex;
     final progress = current >= 3 ? 1.0 : current / (_labels.length - 1);
+    final reduceMotion = prefersReducedMotion(context);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 20),
@@ -44,8 +46,14 @@ class BarberStepper extends StatelessWidget {
                   borderRadius: BorderRadius.circular(1),
                 ),
               ),
-              FractionallySizedBox(
-                widthFactor: progress.clamp(0.0, 1.0),
+              TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: progress.clamp(0.0, 1.0)),
+                duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 320),
+                curve: Curves.easeOutCubic,
+                builder: (context, animatedProgress, child) => FractionallySizedBox(
+                  widthFactor: animatedProgress,
+                  child: child,
+                ),
                 child: Container(
                   height: 2,
                   margin: const EdgeInsets.symmetric(horizontal: 24),
@@ -65,7 +73,9 @@ class BarberStepper extends StatelessWidget {
               return Expanded(
                 child: Column(
                   children: [
-                    Container(
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOut,
                       width: 28,
                       height: 28,
                       decoration: BoxDecoration(
@@ -80,16 +90,20 @@ class BarberStepper extends StatelessWidget {
                             : null,
                       ),
                       child: Center(
-                        child: done
-                            ? const Icon(Icons.check, size: 14, color: Colors.black)
-                            : Text(
-                                '${i + 1}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: active ? Colors.amber : Colors.white38,
+                        child: KCrossFade(
+                          value: done,
+                          child: done
+                              ? const Icon(Icons.check, size: 14, color: Colors.black, key: ValueKey('done'))
+                              : Text(
+                                  '${i + 1}',
+                                  key: const ValueKey('num'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: active ? Colors.amber : Colors.white38,
+                                  ),
                                 ),
-                              ),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
