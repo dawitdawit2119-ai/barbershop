@@ -1,0 +1,39 @@
+name: barbershop_app
+description: "Barbershop Operating System - Multi-App Flutter Frontend"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  http: ^1.2.1
+  provider: ^6.1.2
+  intl: ^0.20.2
+  google_fonts: ^6.2.1
+  cupertino_icons: ^1.0.6
+  stomp_dart_client: ^2.0.0
+  flutter_secure_storage: ^9.2.4
+  qr_flutter: ^4.1.0
+  file_picker: ^8.3.7
+  shared_preferences: ^2.3.2
+  connectivity_plus: ^6.0.5
+  url_launcher: ^6.3.1
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+  geolocator: ^14.0.2
+  mobile_scanner: ^7.0.1
+  app_links: ^6.4.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  generate: true

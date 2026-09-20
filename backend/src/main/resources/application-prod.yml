@@ -1,0 +1,40 @@
+spring:
+  jpa:
+    show-sql: false
+  mail:
+    host: ${MAIL_HOST}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USER}
+    password: ${MAIL_PASSWORD}
+    properties:
+      mail:
+        smtp:
+          auth: true
+          starttls:
+            enable: true
+
+security:
+  jwt:
+    secret: ${JWT_SECRET}
+
+chapa:
+  secret-key: ${CHAPA_SECRET_KEY}
+  mock-mode: false
+  callback-url: ${CHAPA_CALLBACK_URL}
+  return-url: ${CHAPA_RETURN_URL}
+
+notification:
+  provider: ${NOTIFICATION_PROVIDER:logging}
+
+management:
+  endpoint:
+    health:
+      show-details: never
+  health:
+    mail:
+      enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.barbershop: INFO

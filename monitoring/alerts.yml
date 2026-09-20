@@ -1,0 +1,26 @@
+groups:
+  - name: barbershop
+    rules:
+      - alert: BackendDown
+        expr: up{job="barbershop-backend"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Barbershop backend is unreachable
+
+      - alert: HighBookingConflictRate
+        expr: rate(barbershop_bookings_conflicts_total[5m]) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Elevated booking conflict rate — possible concurrency or UX issue
+
+      - alert: PaymentFailureSpike
+        expr: rate(barbershop_payments_failed_total[5m]) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Payment failure rate above threshold

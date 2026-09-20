@@ -1,0 +1,13 @@
+# Local dev against Docker infra (make up).
+# Host ports from docker-compose.yml — not the in-container 5432/6379/9000 defaults.
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5436/barbershop_db
+  data:
+    redis:
+      port: 6380
+
+minio:
+  endpoint: http://localhost:9010
+  public-endpoint: http://localhost:9010
+  demo-seed-enabled: true

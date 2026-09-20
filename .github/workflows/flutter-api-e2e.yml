@@ -1,0 +1,59 @@
+name: Flutter API E2E
+
+on:
+  push:
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'docker-compose.yml'
+      - '.github/workflows/flutter-api-e2e.yml'
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - 'backend/**'
+      - 'docker-compose.yml'
+      - '.github/workflows/flutter-api-e2e.yml'
+
+jobs:
+  flutter-against-api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start API stack
+        run: |
+          docker compose up -d postgres redis minio backend --wait
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8090/api/v1/actuator/health >/dev/null; then
+              echo "API healthy"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "API failed to become healthy"
+          docker compose logs backend | tail -120
+          exit 1
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter analyze + unit tests
+        working-directory: frontend
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Flutter integration against live API
+        working-directory: frontend
+        run: |
+          flutter test test/api_live_test.dart \
+            --dart-define=API_HOST=localhost \
+            --dart-define=API_PORT=8090 \
+            --dart-define=RUN_LIVE_API=true
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

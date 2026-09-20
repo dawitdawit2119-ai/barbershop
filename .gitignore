@@ -1,0 +1,107 @@
+# ==========================================
+# Kemekem Barbershop OS - Master .gitignore
+# ==========================================
+
+# ------------------------------------------
+# Environment & Secret Files
+# ------------------------------------------
+*.env
+*.env.local
+*.env.development.local
+*.env.test.local
+*.env.production.local
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+*.apk
+*.aab
+*.ipa
+
+
+# ------------------------------------------
+# Spring Boot / Gradle Backend
+# ------------------------------------------
+backend/.gradle/
+backend/build/
+backend/out/
+backend/bin/
+backend/.settings/
+backend/.project
+backend/.classpath
+backend/*.log
+backend/logs/
+
+# ------------------------------------------
+# Flutter Mobile Application
+# ------------------------------------------
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/.packages
+frontend/.pub-cache/
+frontend/.pub/
+frontend/build/
+frontend/android/.gradle/
+frontend/android/app/build/
+frontend/android/local.properties
+frontend/ios/Pods/
+frontend/ios/.symlinks/
+frontend/ios/Flutter/Flutter.framework
+frontend/ios/Flutter/Flutter.podspec
+frontend/ios/Flutter/Generated.xcconfig
+frontend/ios/Flutter/app.flx
+frontend/ios/Flutter/app.zip
+frontend/ios/Runner.xcodeproj/project.xcworkspace
+frontend/ios/Runner.xcodeproj/xcuserdata/
+frontend/web/icons/
+frontend/*.log
+
+# ------------------------------------------
+# Next.js Admin Web Dashboard
+# ------------------------------------------
+admin-web/.next/
+admin-web/node_modules/
+admin-web/out/
+admin-web/build/
+admin-web/.turbo/
+admin-web/*.log
+admin-web/coverage/
+
+# ------------------------------------------
+# Barber PWA Application
+# ------------------------------------------
+barber-pwa/node_modules/
+barber-pwa/dist/
+barber-pwa/build/
+barber-pwa/.turbo/
+barber-pwa/*.log
+
+# ------------------------------------------
+# IDE & Editor Directories
+# ------------------------------------------
+.idea/
+.vscode/
+*.iml
+*.tsbuildinfo
+docker-dist/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.bak
+*.tmp
+
+
+# ------------------------------------------
+# General Logs & Coverage
+# ------------------------------------------
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lcov.info
+coverage/
