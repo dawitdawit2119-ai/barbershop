@@ -7,10 +7,24 @@ ALTER TABLE pos_cash_drawers
     ADD COLUMN IF NOT EXISTS closed_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS close_notes TEXT;
 
+-- Clean up any duplicate OPEN drawers before creating unique index: keep only the newest OPEN drawer per branch
+UPDATE pos_cash_drawers
+SET status = 'CLOSED',
+    closed_at = COALESCE(closed_at, NOW()),
+    close_notes = COALESCE(close_notes, 'Auto-closed duplicate OPEN drawer prior to migration')
+WHERE status = 'OPEN'
+  AND id NOT IN (
+      SELECT DISTINCT ON (branch_id) id
+      FROM pos_cash_drawers
+      WHERE status = 'OPEN'
+      ORDER BY branch_id, opened_at DESC, id DESC
+  );
+
 -- At most one open drawer per branch
 CREATE UNIQUE INDEX IF NOT EXISTS uq_pos_cash_drawer_one_open_per_branch
     ON pos_cash_drawers (branch_id)
     WHERE status = 'OPEN';
+
 
 CREATE TABLE IF NOT EXISTS pos_cash_drawer_movements (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
