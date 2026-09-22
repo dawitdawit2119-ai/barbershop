@@ -202,6 +202,11 @@ public class ChapaPaymentService {
 
     @Transactional
     public PaymentTransaction refundPayment(UUID transactionId, AuthenticatedUser authUser) {
+        return refundPayment(transactionId, authUser, null);
+    }
+
+    @Transactional
+    public PaymentTransaction refundPayment(UUID transactionId, AuthenticatedUser authUser, String reason) {
         PaymentTransaction tx = paymentRepository.findById(transactionId)
                 .orElseThrow(() -> new IllegalArgumentException("Payment transaction not found"));
 
@@ -215,8 +220,9 @@ public class ChapaPaymentService {
 
         tx.setStatus("REFUNDED");
         paymentRepository.save(tx);
-        auditService.record("PAYMENT_REFUNDED", "PaymentTransaction", tx.getId(), "SUCCESS", "REFUNDED");
-        log.info("Refunded payment transaction {}", transactionId);
+        String newValues = (reason != null && !reason.isBlank()) ? "REFUNDED (reason: " + reason + ")" : "REFUNDED";
+        auditService.record("PAYMENT_REFUNDED", "PaymentTransaction", tx.getId(), "SUCCESS", newValues);
+        log.info("Refunded payment transaction {}{}", transactionId, reason != null ? " — " + reason : "");
         return tx;
     }
 

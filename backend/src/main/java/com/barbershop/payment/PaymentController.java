@@ -96,9 +96,16 @@ public class PaymentController {
     @PostMapping("/{transactionId}/refund")
     @PreAuthorize("hasAnyAuthority('ADMIN', 'OWNER', 'RECEPTIONIST', 'BRANCH_MANAGER')")
     public ResponseEntity<PaymentTransaction> refund(
-            @PathVariable UUID transactionId) {
+            @PathVariable UUID transactionId,
+            @RequestBody(required = false) RefundRequest request) {
         AuthenticatedUser user = SecurityUtils.requireAuthenticated();
-        return ResponseEntity.ok(chapaPaymentService.refundPayment(transactionId, user));
+        String reason = request != null ? request.getReason() : null;
+        return ResponseEntity.ok(chapaPaymentService.refundPayment(transactionId, user, reason));
+    }
+
+    @lombok.Data
+    public static class RefundRequest {
+        private String reason;
     }
 
     @PostMapping("/{transactionId}/link-pos")

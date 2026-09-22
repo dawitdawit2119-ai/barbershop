@@ -2293,11 +2293,6 @@ class ApiService {
     return parseJsonResult(res, AppointmentSummary.fromJson);
   }
 
-  static Future<ApiResult<AppointmentSummary>> completeAppointmentService(String appointmentId) async {
-    final res = await _request((headers) => http.post(Uri.parse('$baseUrl/appointments/$appointmentId/complete'), headers: headers));
-    return parseJsonResult(res, AppointmentSummary.fromJson);
-  }
-
   static Future<List<AppointmentSummary>> getBarberTimeline(String barberId) async {
     final res = await _request((headers) => http.get(Uri.parse('$baseUrl/appointments/barbers/$barberId/timeline'), headers: headers));
     if (res != null && res.statusCode == 200) {
