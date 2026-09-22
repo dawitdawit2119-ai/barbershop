@@ -39,8 +39,9 @@ class _AdminPosTabState extends State<AdminPosTab> {
         _barbers = results[0] as List<AdminBarberDto>;
         _customers = results[1] as List<CrmCustomerProfile>;
         _products = (results[2] as List<InventoryItemSummary>)
-            .where((i) => i.category.toUpperCase() == 'PRODUCT' && i.quantity > 0)
+            .where((i) => i.quantity > 0)
             .toList();
+
         _drawer = results[3] as CashDrawerStatus?;
         _loading = false;
       });
@@ -223,15 +224,16 @@ class _AdminPosTabState extends State<AdminPosTab> {
   }
 
   Future<void> _walkInCheckout() async {
-    if (_barbers.isEmpty || _customers.isEmpty) {
+    if (_barbers.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Need at least one barber and customer')),
+        const SnackBar(content: Text('Need at least one barber assigned to this branch')),
       );
       return;
     }
 
     String barberId = _barbers.first.id;
-    String customerId = _customers.first.id;
+    String customerId = _customers.isNotEmpty ? _customers.first.id : '';
+
     String paymentMethod = 'CASH';
     bool splitTender = false;
     String mobileMethod = 'TELEBIRR';

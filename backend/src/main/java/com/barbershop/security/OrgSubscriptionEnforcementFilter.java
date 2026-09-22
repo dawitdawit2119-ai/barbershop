@@ -7,6 +7,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.HttpStatus;
 import org.springframework.lang.NonNull;
 import org.springframework.security.core.Authentication;
@@ -19,7 +20,6 @@ import java.util.Map;
 import java.util.Set;
 
 @Component
-@RequiredArgsConstructor
 public class OrgSubscriptionEnforcementFilter extends OncePerRequestFilter {
 
     private static final Set<String> EXCLUDED_PREFIXES = Set.of(
@@ -33,6 +33,12 @@ public class OrgSubscriptionEnforcementFilter extends OncePerRequestFilter {
 
     private final SaasSubscriptionService saasSubscriptionService;
     private final ObjectMapper objectMapper;
+
+    public OrgSubscriptionEnforcementFilter(@Lazy SaasSubscriptionService saasSubscriptionService, ObjectMapper objectMapper) {
+        this.saasSubscriptionService = saasSubscriptionService;
+        this.objectMapper = objectMapper;
+    }
+
 
     @Override
     protected void doFilterInternal(

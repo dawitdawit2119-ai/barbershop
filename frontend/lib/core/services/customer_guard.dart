@@ -13,13 +13,17 @@ bool requireCustomerLinked(BuildContext context, {String? action}) {
     return false;
   }
 
-  if (session.customerId == null || session.customerId!.isEmpty) {
+  final profileState = context.read<CustomerProfileState>();
+  final customerId = session.customerId ?? profileState.profile?.id;
+
+  if (customerId == null || customerId.isEmpty) {
     _show(
       context,
       'Your account is not linked to a customer profile. Contact the shop or re-register.',
     );
     return false;
   }
+
 
   return true;
 }

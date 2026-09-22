@@ -29,9 +29,9 @@ class ApiConfig {
   static int? _runtimePort;
   static String? _runtimeScheme;
 
-  /// Runtime overrides are a developer convenience and are ignored in release builds so a
-  /// stale preference can never redirect production traffic to a plaintext endpoint.
-  static bool get allowRuntimeOverride => !kReleaseMode;
+  /// Allows runtime IP & port overrides so developers and testers can save custom local PC IP/ports.
+  static bool get allowRuntimeOverride => true;
+
 
   static Future<void> loadOverrides() async {
     if (!allowRuntimeOverride) return;
